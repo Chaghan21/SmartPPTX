@@ -11,6 +11,7 @@ mod preview;
 mod process;
 mod profiles;
 mod screen;
+mod thumbs;
 mod tools;
 mod transitions;
 

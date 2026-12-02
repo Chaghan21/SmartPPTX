@@ -10,6 +10,7 @@ use crate::pipeline::{self, Job, Msg, Source};
 use crate::preview;
 use crate::process::Cancel;
 use crate::profiles::Display;
+use crate::thumbs::Thumbs;
 use crate::tools;
 use crate::transitions::Transition;
 
@@ -69,6 +70,7 @@ pub struct SmartApp {
     can_read_pptx: bool,
     /// Fönstret har placerats inom skärmens användbara yta.
     placed: bool,
+    thumbs: Thumbs,
     running: Option<Running>,
     outcome: Option<Outcome>,
 }
@@ -88,6 +90,7 @@ impl SmartApp {
             ffmpeg: tools::ffmpeg(),
             can_read_pptx: tools::office_available(),
             placed: false,
+            thumbs: Thumbs::new(&cc.egui_ctx),
             running: None,
             outcome: None,
         };
@@ -304,16 +307,8 @@ impl SmartApp {
                             }
                         });
                     });
-                    egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for (i, p) in list.iter().enumerate() {
-                                let txt = format!("{:>3}.  {}", i + 1, file_name(p));
-                                if ui.selectable_label(self.selected_img == Some(i), txt).clicked() {
-                                    self.selected_img = Some(i);
-                                }
-                            }
-                        });
-                    });
+                    image_list(ui, list, &mut self.selected_img, &mut self.thumbs);
+                    ui.label(RichText::new("Dra i en rad för att ändra ordning").small().color(MUTED));
                     if list.is_empty() {
                         clear = true;
                     }
@@ -507,6 +502,7 @@ impl eframe::App for SmartApp {
             self.placed = crate::screen::center_in_work_area(ui.ctx());
         }
         self.poll();
+        self.thumbs.poll(ui.ctx());
         let busy = self.running.is_some();
 
         egui::Panel::top("header")
@@ -540,6 +536,145 @@ impl eframe::App for SmartApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, eframe::APP_KEY, &self.prefs);
     }
+}
+
+// ---------- bildlistan ----------
+
+/// Det som bärs när en rad i bildlistan dras: radens index.
+struct ImgDrag(usize);
+
+const ROW_H: f32 = 48.0;
+const THUMB: Vec2 = Vec2::new(64.0, 36.0);
+
+/// Bildlistan med miniatyrer. En rad kan dras till en ny plats; en linje visar
+/// var den hamnar, och listan rullar när man drar nära kanten.
+fn image_list(ui: &mut egui::Ui, list: &mut Vec<PathBuf>, selected: &mut Option<usize>, thumbs: &mut Thumbs) {
+    let ctx = ui.ctx().clone();
+    let dragging = egui::DragAndDrop::payload::<ImgDrag>(&ctx).map(|p| p.0).filter(|&i| i < list.len());
+    let pointer = ctx.pointer_latest_pos();
+    // (index att infoga före, y-position för markeringslinjen)
+    let mut insert_at: Option<(usize, f32)> = None;
+
+    egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut rows_bottom = ui.min_rect().top();
+            let mut rows_x = ui.max_rect().x_range();
+            for (i, path) in list.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), egui::Sense::click_and_drag());
+                resp.dnd_set_drag_payload(ImgDrag(i));
+                if resp.clicked() || resp.drag_started() {
+                    *selected = Some(i);
+                }
+                if resp.hovered() && dragging.is_none() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                }
+
+                if ui.is_rect_visible(rect) {
+                    let is_sel = *selected == Some(i);
+                    let fill = if is_sel {
+                        ACCENT_DIM
+                    } else if resp.hovered() && dragging.is_none() {
+                        CARD_HI
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 6.0, fill);
+                    // Raden som dras tonas ned på sin gamla plats.
+                    let alpha = if dragging == Some(i) { 0.3 } else { 1.0 };
+                    let trect = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, rect.center().y - THUMB.y / 2.0), THUMB);
+                    draw_thumb(&painter, trect, path, thumbs, alpha);
+                    let tx = trect.right() + 10.0;
+                    painter.text(
+                        egui::pos2(tx, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{}.", i + 1),
+                        egui::FontId::proportional(13.0),
+                        MUTED.gamma_multiply(alpha),
+                    );
+                    painter.text(
+                        egui::pos2(tx + 30.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        file_name(path),
+                        egui::FontId::proportional(13.0),
+                        TEXT.gamma_multiply(alpha),
+                    );
+                }
+
+                if let (Some(_), Some(pos)) = (dragging, pointer) {
+                    if rect.x_range().contains(pos.x) && pos.y >= rect.top() - 1.0 && pos.y < rect.bottom() + 1.0 {
+                        insert_at = Some(if pos.y < rect.center().y { (i, rect.top() - 1.0) } else { (i + 1, rect.bottom() + 1.0) });
+                    }
+                }
+                rows_bottom = rect.bottom();
+                rows_x = rect.x_range();
+            }
+
+            if let (Some(_), Some(pos)) = (dragging, pointer) {
+                let clip = ui.clip_rect();
+                // Släpp under sista raden = sist i listan.
+                if insert_at.is_none() && clip.contains(pos) && pos.y > rows_bottom {
+                    insert_at = Some((list.len(), rows_bottom + 1.0));
+                }
+                // Rulla när man drar nära över- eller underkanten.
+                if clip.x_range().contains(pos.x) {
+                    let edge = 24.0;
+                    if pos.y < clip.top() + edge {
+                        ui.scroll_with_delta(Vec2::new(0.0, 8.0));
+                        ctx.request_repaint();
+                    } else if pos.y > clip.bottom() - edge {
+                        ui.scroll_with_delta(Vec2::new(0.0, -8.0));
+                        ctx.request_repaint();
+                    }
+                }
+                if let Some((_, y)) = insert_at {
+                    let x = egui::Rangef::new(rows_x.min + 2.0, rows_x.max - 2.0);
+                    ui.painter().hline(x, y, Stroke::new(2.0, ACCENT));
+                }
+            }
+        });
+    });
+
+    let Some(from) = dragging else { return };
+    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    // En liten kopia av miniatyren följer muspekaren.
+    if let Some(pos) = pointer {
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("img-drag"));
+        let painter = ctx.layer_painter(layer);
+        let r = egui::Rect::from_min_size(pos + Vec2::new(12.0, 8.0), THUMB);
+        draw_thumb(&painter, r, &list[from], thumbs, 0.9);
+    }
+    if ctx.input(|i| i.pointer.any_released()) {
+        if let Some((to, _)) = insert_at {
+            *selected = Some(move_item(list, from, to));
+        }
+        egui::DragAndDrop::clear_payload(&ctx);
+    }
+}
+
+fn draw_thumb(painter: &egui::Painter, r: egui::Rect, path: &Path, thumbs: &mut Thumbs, alpha: f32) {
+    painter.rect_filled(r, 4.0, Color32::BLACK.gamma_multiply(alpha));
+    if let Some(tex) = thumbs.get(path) {
+        let size = tex.resolution_vec2();
+        let scale = (r.width() / size.x).min(r.height() / size.y);
+        let img = egui::Rect::from_center_size(r.center(), size * scale);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(tex.id(), img, uv, Color32::WHITE.gamma_multiply(alpha));
+    } else if thumbs.failed(path) {
+        let ext = convert::ext_of(path).to_uppercase();
+        painter.text(r.center(), egui::Align2::CENTER_CENTER, ext, egui::FontId::proportional(11.0), MUTED.gamma_multiply(alpha));
+    }
+    painter.rect_stroke(r, 4.0, Stroke::new(1.0, BORDER.gamma_multiply(alpha)), egui::StrokeKind::Inside);
+}
+
+/// Flyttar elementet på plats `from` så att det hamnar före nuvarande plats `to`
+/// (`to == len` = sist). Returnerar elementets nya index.
+fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> usize {
+    let to = if to > from { to - 1 } else { to };
+    let item = list.remove(from);
+    list.insert(to, item);
+    to
 }
 
 // ---------- hjälpfunktioner ----------
@@ -613,4 +748,25 @@ fn file_name(p: &Path) -> String {
 fn reveal(p: &Path) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::move_item;
+
+    fn moved(from: usize, to: usize) -> (Vec<char>, usize) {
+        let mut v = vec!['a', 'b', 'c', 'd'];
+        let i = move_item(&mut v, from, to);
+        (v, i)
+    }
+
+    #[test]
+    fn drag_reorder() {
+        assert_eq!(moved(0, 2), (vec!['b', 'a', 'c', 'd'], 1)); // a före c
+        assert_eq!(moved(0, 4), (vec!['b', 'c', 'd', 'a'], 3)); // a sist
+        assert_eq!(moved(3, 0), (vec!['d', 'a', 'b', 'c'], 0)); // d först
+        assert_eq!(moved(2, 1), (vec!['a', 'c', 'b', 'd'], 1)); // c före b
+        assert_eq!(moved(1, 1), (vec!['a', 'b', 'c', 'd'], 1)); // samma plats
+        assert_eq!(moved(1, 2), (vec!['a', 'b', 'c', 'd'], 1)); // direkt efter sig själv
+    }
 }

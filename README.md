@@ -24,7 +24,9 @@ Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-st�
   eller LibreOffice installerat även `.pptx/.ppt/.pptm/.ppsx/.odp`. Välj via
   knappar, dra och släpp i fönstret eller skicka filer som argument till exe-filen.
 - **Dolda bilder** i PowerPoint hoppas över.
-- **Bildlista** med naturlig sortering (bild2 före bild10) och knappar för upp, ned och ta bort.
+- **Bildlista** med miniatyrbilder och naturlig sortering (bild2 före bild10).
+  Dra en rad för att ändra ordning (listan rullar vid kanten), eller använd
+  knapparna för upp, ned och ta bort.
 - **Mål:** USB-minnen hittas automatiskt (namn, filsystem, ledigt utrymme).
   Man kan också välja valfri mapp.
 - **Skärmprofiler:**
@@ -107,6 +109,7 @@ utan Office.
 | `build.rs` | Bäddar in ikon (`assets/icon.ico`) och versionsinfo (från `Cargo.toml`) i exe-filen, utan resurskompilator |
 | `src/app.rs` | Gränssnitt, tema, tillstånd |
 | `src/preview.rs` | Animerad förhandsvisning av övergångar |
+| `src/thumbs.rs` | Miniatyrbilder via Windows (samma som Utforskaren), i bakgrundstråd |
 | `src/pipeline.rs` | Bygget i bakgrundstråd: källa → video → USB |
 | `src/convert.rs` | PowerPoint/PDF/bilder → numrerade bildfiler |
 | `src/encode.rs` | ffmpeg-argument och filtergraf (enhetstestad) |
@@ -120,6 +123,5 @@ utan Office.
 
 ## Nästa steg (idéer)
 
-- Miniatyrbilder i bildlistan, dra för att sortera.
 - Ljud/bakgrundsmusik.
 - Mata ut USB-minnet säkert efter bygget.
