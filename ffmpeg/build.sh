@@ -4,8 +4,10 @@
 #
 # Bara det SmartPPTX använder kommer med:
 #   in:      bildfiler (png, jpeg, bmp, webp, tiff) via image2
+#            ljudfiler (mp3, m4a/aac, wav, flac, ogg/opus, wma, aiff)
 #   filter:  scale, pad, setsar, fps, format, xfade, concat
-#   ut:      H.264 (libx264) i MP4
+#            aformat, aresample, apad, atrim, afade, asetpts
+#   ut:      H.264 (libx264) + AAC (ffmpegs egen kodare) i MP4
 #
 # Krav (Ubuntu): sudo apt install mingw-w64 nasm make pkg-config git curl
 # Användning:    ffmpeg/build.sh          -> ffmpeg-build/out/ffmpeg.exe
@@ -66,12 +68,15 @@ CONFIGURE_FLAGS=(
     --enable-w32threads
     --enable-zlib --enable-libx264
     --enable-protocol=file,pipe
-    --enable-demuxer=image2
+    --enable-demuxer=image2,mp3,mov,aac,wav,flac,ogg,asf,aiff
     --enable-decoder=png,mjpeg,bmp,webp,tiff
-    --enable-parser=png,mjpeg,webp,bmp
-    --enable-encoder=libx264
+    --enable-decoder=mp3float,aac,alac,flac,vorbis,opus,wmav1,wmav2
+    --enable-decoder=pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_s16be,pcm_s24be
+    --enable-parser=png,mjpeg,webp,bmp,mpegaudio,aac,flac,vorbis,opus
+    --enable-encoder=libx264,aac
     --enable-muxer=mp4
     --enable-filter=scale,pad,setsar,fps,format,xfade,concat,null,trim,setpts,settb
+    --enable-filter=anull,aformat,aresample,apad,atrim,afade,asetpts
 )
 ./configure "${CONFIGURE_FLAGS[@]}"
 make -j"$JOBS"

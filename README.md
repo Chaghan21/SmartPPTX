@@ -27,6 +27,12 @@ Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-st�
 - **Bildlista** med miniatyrbilder och naturlig sortering (bild2 före bild10).
   Dra en rad för att ändra ordning (listan rullar vid kanten), eller använd
   knapparna för upp, ned och ta bort.
+- **Ljud (valfritt):** lägg på en ljudfil (`mp3, m4a, aac, wav, flac, ogg, opus,
+  wma, aiff`), t.ex. bakgrundsmusik. Är ljud och bildspel olika långa kan ljudet
+  upprepas, spelas en gång och sedan vara tyst, eller styra visningstiden så att
+  bildspelet blir lika långt som ljudet. Ljudet tonas ut i slutet om man vill och
+  kodas som AAC-LC stereo 48 kHz, som alla TV-apparater klarar. Utan ljudfil blir
+  videon tyst som tidigare.
 - **Mål:** USB-minnen hittas automatiskt (namn, filsystem, ledigt utrymme).
   Man kan också välja valfri mapp.
 - **Skärmprofiler:**
@@ -52,7 +58,7 @@ källa ──► bilder i temp-mapp ──► ffmpeg (filtergraf) ──► temp
 |---|---|---|
 | PowerPoint → PNG | Installerad PowerPoint, styrd direkt från Rust via COM (ingen PowerShell). Reserv: installerad LibreOffice → PDF | 0 MB |
 | PDF → PNG | Windows inbyggda PDF-motor (`Windows.Data.Pdf`) | 0 MB |
-| Bilder → MP4 | Egen minimal `ffmpeg.exe` (libx264, `xfade`/`concat`), byggd i GitHub Actions | ~5 MB |
+| Bilder (+ ljud) → MP4 | Egen minimal `ffmpeg.exe` (libx264, AAC, `xfade`/`concat`), byggd i GitHub Actions | ~5 MB |
 
 Videon kodas i en temp-mapp och kopieras sedan till USB-minnet
 (`.part` → byt namn). En avbruten körning lämnar därför ingen trasig fil.
@@ -89,13 +95,14 @@ Krav:
 ### Tester
 
 ```powershell
-cargo test                       # enhetstester (tidsmodell, filtergraf, filnamn, sortering)
+cargo test                       # enhetstester (tidsmodell, filtergraf, ljud, filnamn, sortering)
 $env:SMARTPPTX_E2E = "C:\testmapp"; cargo test e2e -- --ignored --nocapture
 ```
 
 Helhetstestet (`e2e`) kör hela kedjan för PPTX, PDF och en bildmapp mot riktiga
 filer. Mappen ska innehålla `Testpresentation.pptx`, `Testdokument.pdf` och en
-undermapp med bilder. Videorna skrivs till `<mapp>\out`.
+undermapp med bilder. Videorna skrivs till `<mapp>\out`. Med
+`SMARTPPTX_E2E_AUDIO=<ljudfil>` får alla videor ljud.
 
 `SMARTPPTX_NO_OFFICE=1` får appen att bete sig som om varken PowerPoint eller
 LibreOffice fanns. Det är användbart för att testa hur appen ser ut på en dator
@@ -112,6 +119,7 @@ utan Office.
 | `src/thumbs.rs` | Miniatyrbilder via Windows (samma som Utforskaren), i bakgrundstråd |
 | `src/pipeline.rs` | Bygget i bakgrundstråd: källa → video → USB |
 | `src/convert.rs` | PowerPoint/PDF/bilder → numrerade bildfiler |
+| `src/audio.rs` | Valfritt ljud: format, längd, ljudfilter, visningstid efter ljudet |
 | `src/encode.rs` | ffmpeg-argument och filtergraf (enhetstestad) |
 | `src/process.rs` | Dolda underprocesser med avbryt och radvis utdata |
 | `src/drives.rs` | USB-enheter via Win32 |
@@ -123,5 +131,4 @@ utan Office.
 
 ## Nästa steg (idéer)
 
-- Ljud/bakgrundsmusik.
 - Mata ut USB-minnet säkert efter bygget.

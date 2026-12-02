@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::audio::{self, Audio, AudioFit};
 use crate::convert;
 use crate::drives::{self, Drive};
 use crate::pipeline::{self, Job, Msg, Source};
@@ -38,12 +39,28 @@ struct Prefs {
     slide_secs: f64,
     transition: Transition,
     trans_secs: f64,
+    audio_fit: AudioFit,
+    audio_fade: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { display: Display::ModernTv, slide_secs: 8.0, transition: Transition::Fade, trans_secs: 1.0 }
+        Self {
+            display: Display::ModernTv,
+            slide_secs: 8.0,
+            transition: Transition::Fade,
+            trans_secs: 1.0,
+            audio_fit: AudioFit::Repeat,
+            audio_fade: true,
+        }
     }
+}
+
+/// Vald ljudfil och dess längd (tas fram av ffmpeg i bakgrunden).
+struct AudioPick {
+    path: PathBuf,
+    secs: Option<f64>,
+    probe: Option<Receiver<Option<f64>>>,
 }
 
 struct Running {
@@ -71,6 +88,7 @@ pub struct SmartApp {
     /// Fönstret har placerats inom skärmens användbara yta.
     placed: bool,
     thumbs: Thumbs,
+    audio: Option<AudioPick>,
     running: Option<Running>,
     outcome: Option<Outcome>,
 }
@@ -91,13 +109,14 @@ impl SmartApp {
             can_read_pptx: tools::office_available(),
             placed: false,
             thumbs: Thumbs::new(&cc.egui_ctx),
+            audio: None,
             running: None,
             outcome: None,
         };
         // Filer som skickas som argument (dra till exe-ikonen / "Öppna med").
         let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
         if !args.is_empty() {
-            app.handle_paths(args);
+            app.handle_paths(args, Some(&cc.egui_ctx));
         }
         app
     }
@@ -125,12 +144,36 @@ impl SmartApp {
         self.outcome = None;
     }
 
+    fn set_audio(&mut self, path: PathBuf, ctx: Option<&egui::Context>) {
+        let probe = self.ffmpeg.clone().map(|ffmpeg| {
+            let (tx, rx) = mpsc::channel();
+            let (p, ctx) = (path.clone(), ctx.cloned());
+            std::thread::spawn(move || {
+                let _ = tx.send(audio::probe_secs(&ffmpeg, &p));
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            });
+            rx
+        });
+        self.audio = Some(AudioPick { path, secs: None, probe });
+        self.outcome = None;
+    }
+
     /// Kan den här datorn läsa filen? Presentationer kräver PowerPoint/LibreOffice.
     fn can_open(&self, p: &Path) -> bool {
         convert::is_pdf(p) || (self.can_read_pptx && convert::is_document(p))
     }
 
-    fn handle_paths(&mut self, paths: Vec<PathBuf>) {
+    fn handle_paths(&mut self, paths: Vec<PathBuf>, ctx: Option<&egui::Context>) {
+        // En ljudfil bland de släppta filerna blir videons ljud.
+        let (sounds, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.is_file() && audio::is_audio(p));
+        if let Some(a) = sounds.into_iter().next() {
+            self.set_audio(a, ctx);
+        }
+        if paths.is_empty() {
+            return;
+        }
         if let Some(doc) = paths.iter().find(|p| self.can_open(p)) {
             self.set_document(doc.clone());
             return;
@@ -164,6 +207,7 @@ impl SmartApp {
             slide_secs: self.prefs.slide_secs,
             transition: self.prefs.transition,
             trans_secs: self.prefs.trans_secs,
+            audio: self.audio.as_ref().map(|a| Audio { path: a.path.clone(), fit: self.prefs.audio_fit, fade_out: self.prefs.audio_fade }),
         };
         let (tx, rx) = mpsc::channel();
         let cancel = Cancel::default();
@@ -175,6 +219,12 @@ impl SmartApp {
     }
 
     fn poll(&mut self) {
+        if let Some(a) = &mut self.audio {
+            if let Some(secs) = a.probe.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                a.secs = secs;
+                a.probe = None;
+            }
+        }
         let Some(r) = &mut self.running else { return };
         let mut finished = None;
         while let Ok(m) = r.rx.try_recv() {
@@ -200,6 +250,27 @@ impl SmartApp {
             Some(Source::Images(v)) => Some(v.len()),
             _ => None,
         }
+    }
+
+    /// Ljudet styr visningstiden ("Anpassa visningstiden efter ljudet").
+    fn fit_to_audio(&self) -> bool {
+        self.audio.is_some() && self.prefs.audio_fit == AudioFit::FitSlides
+    }
+
+    fn timing(&self) -> crate::encode::Timing {
+        crate::encode::Timing { slide_secs: self.prefs.slide_secs, trans_secs: self.prefs.trans_secs, transition: self.prefs.transition }
+    }
+
+    /// Tidsmodellen som videon faktiskt får, om den går att räkna ut nu
+    /// (antal bilder känt, och ljudets längd känd när den styr visningstiden).
+    fn effective_timing(&self) -> Option<(usize, crate::encode::Timing)> {
+        let n = self.image_count().filter(|&n| n > 0)?;
+        let mut t = self.timing();
+        if self.fit_to_audio() {
+            let secs = self.audio.as_ref()?.secs?;
+            t.slide_secs = audio::fit_slide_secs(secs, n, t.trans_between(n));
+        }
+        Some((n, t))
     }
 
     fn missing(&self) -> Option<&'static str> {
@@ -395,7 +466,15 @@ impl SmartApp {
         card(ui, "4", "Bildspel", |ui| {
             egui::Grid::new("slideshow").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
                 ui.label("Visningstid");
-                ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=120.0).logarithmic(true).suffix(" s").max_decimals(1));
+                if self.fit_to_audio() {
+                    let text = match self.effective_timing() {
+                        Some((_, t)) => format!("{:.1} s per bild – anpassas efter ljudet", t.slide_secs),
+                        None => "Anpassas efter ljudet".into(),
+                    };
+                    ui.label(RichText::new(text).color(ACCENT));
+                } else {
+                    ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=120.0).logarithmic(true).suffix(" s").max_decimals(1));
+                }
                 ui.end_row();
 
                 ui.label("Övergång");
@@ -419,16 +498,88 @@ impl SmartApp {
             let animate = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
             preview::show(ui, self.prefs.transition, self.prefs.trans_secs as f32, animate);
 
-            if let Some(n) = self.image_count().filter(|&n| n > 0) {
-                let timing = crate::encode::Timing {
-                    slide_secs: self.prefs.slide_secs,
-                    trans_secs: self.prefs.trans_secs,
-                    transition: self.prefs.transition,
-                };
+            if let Some((n, timing)) = self.effective_timing() {
                 let secs = timing.total_secs(n).round() as u64;
                 ui.label(RichText::new(format!("Videons längd: {} min {} s  ·  {n} bilder", secs / 60, secs % 60)).small().color(MUTED));
             }
         });
+    }
+
+    fn audio_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "5", "Ljud (valfritt)", |ui| {
+            ui.horizontal(|ui| {
+                let label = if self.audio.is_some() { "Byt ljudfil…" } else { "Välj ljudfil…" };
+                if ui.button(label).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Ljud", &audio::AUDIO_EXTS).pick_file() {
+                        let ctx = ui.ctx().clone();
+                        self.set_audio(p, Some(&ctx));
+                    }
+                }
+                if self.audio.is_none() {
+                    ui.label(RichText::new("t.ex. bakgrundsmusik").small().color(MUTED));
+                }
+            });
+            let Some(a) = &self.audio else {
+                ui.label(RichText::new("Utan ljudfil blir videon tyst.").small().color(MUTED));
+                return;
+            };
+            let mut remove = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Ljud").small().color(ACCENT));
+                ui.label(RichText::new(file_name(&a.path)).strong());
+                match (a.secs, &a.probe) {
+                    (Some(s), _) => ui.label(RichText::new(audio::clock(s)).color(MUTED)),
+                    (None, Some(_)) => ui.label(RichText::new("läser…").small().color(MUTED)),
+                    (None, None) => ui.label(RichText::new("okänd längd").small().color(WARN)),
+                };
+                if ui.small_button("×").on_hover_text("Ta bort ljudet").clicked() {
+                    remove = true;
+                }
+            });
+            ui.add_space(4.0);
+            egui::Grid::new("audio").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                ui.label("Olika längd");
+                egui::ComboBox::from_id_salt("audio_fit")
+                    .width(240.0)
+                    .selected_text(self.prefs.audio_fit.label())
+                    .show_ui(ui, |ui| {
+                        for f in AudioFit::ALL {
+                            ui.selectable_value(&mut self.prefs.audio_fit, f, f.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut self.prefs.audio_fade, "Tona ut ljudet i slutet");
+                ui.end_row();
+            });
+            if let Some(text) = self.audio_note() {
+                ui.label(RichText::new(text).small().color(MUTED));
+            }
+            if remove {
+                self.audio = None;
+            }
+        });
+    }
+
+    /// Kort förklaring av hur ljud och bildspel kommer att passa ihop.
+    fn audio_note(&self) -> Option<String> {
+        let secs = self.audio.as_ref()?.secs?;
+        let fit = self.prefs.audio_fit;
+        let Some((n, t)) = self.effective_timing() else {
+            return (fit == AudioFit::FitSlides && self.image_count().is_none())
+                .then(|| "Visningstiden räknas ut när presentationen har lästs in.".into());
+        };
+        let video = t.total_secs(n);
+        Some(match fit {
+            AudioFit::FitSlides if t.slide_secs <= audio::MIN_SLIDE_SECS + 1e-9 => {
+                format!("Ljudet är för kort för {n} bilder – visningstiden blir 1 s och ljudet klipps.")
+            }
+            AudioFit::FitSlides => format!("Bildspelet blir {} långt, lika långt som ljudet.", audio::clock(video)),
+            _ if (secs - video).abs() < 0.5 => format!("Ljudet och videon är lika långa ({}).", audio::clock(video)),
+            _ if secs > video => format!("Videon är {} – ljudet klipps där.", audio::clock(video)),
+            AudioFit::Repeat => format!("Videon är {} – ljudet ({}) spelas om från början.", audio::clock(video), audio::clock(secs)),
+            AudioFit::Once => format!("Videon är {} – efter {} är det tyst.", audio::clock(video), audio::clock(secs)),
+        })
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
@@ -484,7 +635,8 @@ impl SmartApp {
             (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>())
         });
         if !dropped.is_empty() && self.running.is_none() {
-            self.handle_paths(dropped);
+            let ctx = ui.ctx().clone();
+            self.handle_paths(dropped, Some(&ctx));
         }
         if hovering {
             let rect = ui.ctx().content_rect();
@@ -525,6 +677,8 @@ impl eframe::App for SmartApp {
                             self.display_card(&mut cols[1]);
                             cols[1].add_space(12.0);
                             self.slideshow_card(&mut cols[1]);
+                            cols[1].add_space(12.0);
+                            self.audio_card(&mut cols[1]);
                         });
                     });
                 });

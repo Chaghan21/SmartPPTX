@@ -6,7 +6,7 @@ name: ffmpeg
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [master, ljud]
     paths:
       - ffmpeg/**
       - .github/workflows/ffmpeg.yml

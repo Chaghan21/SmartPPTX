@@ -16,6 +16,14 @@ pub struct Timing {
     pub transition: Transition,
 }
 
+/// Ljudspår till videon (valfritt).
+pub struct AudioIn<'a> {
+    pub path: &'a Path,
+    /// Spela om ljudet från början tills videon är slut.
+    pub repeat: bool,
+    pub fade_out: bool,
+}
+
 impl Timing {
     /// Övergång används bara om den finns, har längd och det finns minst två bilder.
     fn xfade(&self, n: usize) -> Option<&'static str> {
@@ -23,6 +31,11 @@ impl Timing {
             return None;
         }
         self.transition.xfade_name()
+    }
+
+    /// Övergångstiden mellan bilderna, 0 om ingen övergång används.
+    pub fn trans_between(&self, n: usize) -> f64 {
+        if self.xfade(n).is_some() { self.trans_secs } else { 0.0 }
     }
 
     pub fn total_secs(&self, n: usize) -> f64 {
@@ -51,7 +64,8 @@ impl Timing {
 
 /// Filtergraf för ffmpeg. Skrivs till fil (`-/filter_complex`) så att även
 /// hundratals bilder inte slår i Windows gräns för kommandoradslängd.
-pub fn filter_graph(n: usize, enc: &Encoding, timing: &Timing) -> String {
+/// Med `audio` läggs en ljudkedja till som läser ingång `n` (efter bilderna).
+pub fn filter_graph(n: usize, enc: &Encoding, timing: &Timing, audio: Option<&AudioIn>) -> String {
     let (w, h, fps) = (enc.width, enc.height, enc.fps);
     let mut parts = Vec::with_capacity(n * 2 + 1);
     for i in 0..n {
@@ -79,11 +93,21 @@ pub fn filter_graph(n: usize, enc: &Encoding, timing: &Timing) -> String {
             parts.push(format!("{inputs}concat=n={n}:v=1:a=0[v]"));
         }
     }
+    if let Some(a) = audio {
+        parts.push(crate::audio::filter(n, timing.total_secs(n), a.fade_out));
+    }
     parts.join(";\n")
 }
 
 /// Argument till ffmpeg. `images` bör vara korta relativa namn (ffmpeg körs i arbetsmappen).
-pub fn ffmpeg_args(images: &[impl AsRef<Path>], graph_file: &Path, out: &Path, enc: &Encoding, timing: &Timing) -> Vec<OsString> {
+pub fn ffmpeg_args(
+    images: &[impl AsRef<Path>],
+    audio: Option<&AudioIn>,
+    graph_file: &Path,
+    out: &Path,
+    enc: &Encoding,
+    timing: &Timing,
+) -> Vec<OsString> {
     let n = images.len();
     let mut a: Vec<OsString> = Vec::new();
     let mut push = |s: &str| a.push(s.into());
@@ -98,10 +122,22 @@ pub fn ffmpeg_args(images: &[impl AsRef<Path>], graph_file: &Path, out: &Path, e
         a.push("-i".into());
         a.push(img.as_ref().as_os_str().to_owned());
     }
+    if let Some(au) = audio {
+        if au.repeat {
+            a.extend(["-stream_loop", "-1"].map(OsString::from));
+        }
+        a.push("-i".into());
+        a.push(au.path.as_os_str().to_owned());
+    }
     a.push("-/filter_complex".into());
     a.push(graph_file.as_os_str().to_owned());
+    a.extend(["-map", "[v]"].map(OsString::from));
+    match audio {
+        // AAC-LC stereo 48 kHz: spelas av alla TV-apparater som klarar MP4.
+        Some(_) => a.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"].map(OsString::from)),
+        None => a.push("-an".into()),
+    }
     for s in [
-        "-map", "[v]", "-an",
         "-c:v", "libx264", "-preset", "medium",
         "-crf", &enc.crf.to_string(),
         "-profile:v", enc.profile, "-level:v", enc.level,
@@ -164,13 +200,46 @@ mod tests {
     #[test]
     fn graph_shapes() {
         let enc = Display::ModernTv.encoding();
-        let g = filter_graph(3, &enc, &timing(Transition::Fade));
+        let g = filter_graph(3, &enc, &timing(Transition::Fade), None);
         assert!(g.contains("[s0][s1]xfade=transition=fade:duration=1:offset=2[x1]"));
         assert!(g.contains("[x1][s2]xfade=transition=fade:duration=1:offset=5[v]"));
-        let g = filter_graph(3, &enc, &timing(Transition::None));
+        let g = filter_graph(3, &enc, &timing(Transition::None), None);
         assert!(g.ends_with("[s0][s1][s2]concat=n=3:v=1:a=0[v]"));
-        let g = filter_graph(1, &enc, &timing(Transition::Fade));
+        let g = filter_graph(1, &enc, &timing(Transition::Fade), None);
         assert!(g.ends_with("[s0]concat=n=1:v=1:a=0[v]"));
+    }
+
+    #[test]
+    fn audio_track() {
+        let enc = Display::ModernTv.encoding();
+        let t = timing(Transition::Fade);
+        let au = AudioIn { path: Path::new("C:/musik/låt.mp3"), repeat: true, fade_out: true };
+        // Ljudet är ingången efter bilderna och klipps till videons längd (3·2 + 2·1 = 8 s).
+        let g = filter_graph(3, &enc, &t, Some(&au));
+        assert!(g.ends_with("[3:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,apad,atrim=end=8,asetpts=N/SR/TB,afade=t=out:st=6:d=2[a]"));
+
+        let args: Vec<String> = ffmpeg_args(&["a.png", "b.png", "c.png"], Some(&au), Path::new("g.txt"), Path::new("o.mp4"), &enc, &t)
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let s = args.join(" ");
+        assert!(s.contains("-i c.png -stream_loop -1 -i C:/musik/låt.mp3 -/filter_complex"));
+        assert!(s.contains("-map [v] -map [a] -c:a aac"));
+        assert!(!s.contains("-an"));
+
+        let once = AudioIn { repeat: false, ..au };
+        let s = ffmpeg_args(&["a.png"], Some(&once), Path::new("g.txt"), Path::new("o.mp4"), &enc, &t)
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(!s.contains("stream_loop"));
+        let s = ffmpeg_args(&["a.png"], None, Path::new("g.txt"), Path::new("o.mp4"), &enc, &t)
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(s.contains("-map [v] -an"));
     }
 
     #[test]

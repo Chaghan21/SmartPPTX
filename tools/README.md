@@ -28,7 +28,8 @@ Vill du bygga själv: kör `ffmpeg/build.sh` i WSL/Ubuntu
 4. `PATH`
 
 Krav om du använder en annan ffmpeg: version 7 eller senare (för `-/filter_complex`),
-libx264 och filtren `xfade`, `scale`, `pad`, `concat` och `fps`.
+libx264 och filtren `xfade`, `scale`, `pad`, `concat` och `fps`. För ljud även
+AAC-kodaren och filtren `aformat`, `apad`, `atrim`, `afade` och `asetpts`.
 
 ## Licens
 

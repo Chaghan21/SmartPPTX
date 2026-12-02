@@ -7,9 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
+use crate::audio::{self, Audio, AudioFit};
 use crate::convert;
 use crate::drives;
-use crate::encode::{self, Timing};
+use crate::encode::{self, AudioIn, Timing};
 use crate::process::{self, Cancel, Cancelled};
 use crate::profiles::Display;
 use crate::tools;
@@ -30,6 +31,7 @@ pub struct Job {
     pub slide_secs: f64,
     pub transition: Transition,
     pub trans_secs: f64,
+    pub audio: Option<Audio>,
 }
 
 pub enum Msg {
@@ -108,16 +110,27 @@ fn build(job: &Job, cancel: &Cancel, progress: &mut dyn FnMut(f32, &str)) -> Res
     };
     cancel.check()?;
 
-    // 2. Bilder -> MP4 i arbetsmappen (40–92 %)
-    let timing = Timing { slide_secs: job.slide_secs, trans_secs: job.trans_secs, transition: job.transition };
+    // 2. Bilder (+ ljud) -> MP4 i arbetsmappen (40–92 %)
+    let mut timing = Timing { slide_secs: job.slide_secs, trans_secs: job.trans_secs, transition: job.transition };
+    if let Some(a) = &job.audio {
+        if !a.path.is_file() {
+            bail!("Ljudfilen finns inte: {}", a.path.display());
+        }
+        if a.fit == AudioFit::FitSlides {
+            let secs = audio::probe_secs(&ffmpeg, &a.path)
+                .with_context(|| format!("Kunde inte läsa ljudfilens längd: {}", a.path.display()))?;
+            timing.slide_secs = audio::fit_slide_secs(secs, images.len(), timing.trans_between(images.len()));
+        }
+    }
+    let audio_in = job.audio.as_ref().map(|a| AudioIn { path: &a.path, repeat: a.fit == AudioFit::Repeat, fade_out: a.fade_out });
     let total = timing.total_secs(images.len());
     let graph = work.0.join("graph.txt");
-    std::fs::write(&graph, encode::filter_graph(images.len(), &enc, &timing))?;
+    std::fs::write(&graph, encode::filter_graph(images.len(), &enc, &timing, audio_in.as_ref()))?;
     let rel: Vec<PathBuf> = images.iter().map(|p| p.strip_prefix(&work.0).unwrap_or(p).to_path_buf()).collect();
     let tmp_mp4 = work.0.join("out.mp4");
 
     let mut cmd = process::hidden(&ffmpeg);
-    cmd.current_dir(&work.0).args(encode::ffmpeg_args(&rel, Path::new("graph.txt"), Path::new("out.mp4"), &enc, &timing));
+    cmd.current_dir(&work.0).args(encode::ffmpeg_args(&rel, audio_in.as_ref(), Path::new("graph.txt"), Path::new("out.mp4"), &enc, &timing));
     let n = images.len();
     progress(0.4, &format!("Skapar video av {n} bilder…"));
     process::run(cmd, "ffmpeg", cancel, |line| {
@@ -170,7 +183,11 @@ mod tests {
             if !only.is_empty() && only != name {
                 continue;
             }
+            // SMARTPPTX_E2E_AUDIO=<ljudfil> lägger på ljud (upprepas) på alla källor.
+            let audio = std::env::var_os("SMARTPPTX_E2E_AUDIO")
+                .map(|p| Audio { path: PathBuf::from(p), fit: AudioFit::Repeat, fade_out: true });
             let job = Job {
+                audio,
                 source,
                 target_dir: out.clone(),
                 file_name: format!("e2e-{name}"),
