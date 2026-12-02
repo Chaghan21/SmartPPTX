@@ -1,0 +1,109 @@
+# SmartPPTX v2
+
+Gör om en PowerPoint-presentation, en PDF eller en mapp med bilder till en
+MP4-video som går att spela från USB på en TV. Byggd i Rust med ett mörkt,
+enkelt gränssnitt ([egui](https://github.com/emilk/egui)).
+
+Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-stödet
+är borttaget.
+
+## Funktioner
+
+- **Källa:** `.pptx/.ppt/.pptm/.ppsx/.odp`, `.pdf` eller bilder
+  (`png, jpg, bmp, webp, tif`). Välj via knappar, dra och släpp i fönstret eller
+  skicka filer som argument till exe-filen.
+- **Dolda bilder** i PowerPoint hoppas över.
+- **Bildlista** med naturlig sortering (bild2 före bild10) och knappar för upp, ned och ta bort.
+- **Mål:** USB-minnen hittas automatiskt (namn, filsystem, ledigt utrymme).
+  Man kan också välja valfri mapp.
+- **Skärmprofiler:**
+
+  | Profil | Upplösning | H.264 |
+  |---|---|---|
+  | Modern TV | 1920×1080, 30 fps | High@4.1 |
+  | Äldre TV | 1280×720, 25 fps | Main@3.1 |
+  | 4K-TV | 3840×2160, 30 fps | High@5.1 |
+
+  Alla profiler ger `yuv420p` i TV-omfång, BT.709 och `+faststart`.
+- **15 övergångar** med animerad förhandsvisning, plus inställbar visningstid och övergångstid.
+- **Förlopp och Avbryt.** Avbryt dödar ffmpeg/PowerPoint-processen direkt.
+- Inställningarna sparas mellan körningar.
+
+## Hur det fungerar
+
+```
+källa ──► bilder i temp-mapp ──► ffmpeg (filtergraf) ──► temp.mp4 ──► USB:\<namn>.mp4
+```
+
+| Steg | Teknik | Extra storlek |
+|---|---|---|
+| PowerPoint → PNG | Installerad PowerPoint via COM (PowerShell-skript). Reserv: installerad LibreOffice → PDF | 0 MB |
+| PDF → PNG | Windows inbyggda PDF-motor (`Windows.Data.Pdf`) | 0 MB |
+| Bilder → MP4 | `ffmpeg.exe` (libx264, `xfade`/`concat`) | ~95 MB |
+
+Videon kodas i en temp-mapp och kopieras sedan till USB-minnet
+(`.part` → byt namn). En avbruten körning lämnar därför ingen trasig fil.
+Är målet FAT32 och videon över 4 GB får man ett tydligt fel.
+
+Tidsmodell: varje bild står helt still i *visningstiden* och övergången
+läggs mellan bilderna. Total längd = n·visning + (n−1)·övergång.
+
+## Storlek jämfört med v1
+
+| | v1 (Python) | v2 (Rust) |
+|---|---|---|
+| Programmet | PyInstaller + PyQt6 + PyMuPDF | **5 MB** exe |
+| Office-konvertering | LibreOffice buntad (566 MB) | använder installerad PowerPoint (0 MB) |
+| ffmpeg | 95 MB | 95 MB (kan krympas, se nedan) |
+
+## Bygga
+
+Krav:
+
+1. **Rust**: <https://rustup.rs>. Prototypen är byggd med `stable-x86_64-pc-windows-gnu`.
+2. **dlltool + as** (bara för GNU-toolchain): packa upp `as.exe`, `dlltool.exe`
+   och deras DLL:er från [WinLibs](https://winlibs.com) till
+   `%USERPROFILE%\mingw64\bin` (ca 7 MB). Med MSVC-toolchain (Visual Studio C++)
+   behövs inte detta.
+3. **ffmpeg.exe** i `tools/` (se [tools/README.md](tools/README.md)).
+
+```powershell
+.\build.ps1 -Run     # starta i debug-läge
+.\build.ps1 -Test    # tester + release-bygge -> dist\SmartPPTX\
+```
+
+### Tester
+
+```powershell
+cargo test                       # enhetstester (tidsmodell, filtergraf, filnamn, sortering)
+$env:SMARTPPTX_E2E = "C:\testmapp"; cargo test e2e -- --ignored --nocapture
+```
+
+Helhetstestet (`e2e`) kör hela kedjan för PPTX, PDF och en bildmapp mot riktiga
+filer. Mappen ska innehålla `Testpresentation.pptx`, `Testdokument.pdf` och en
+undermapp med bilder. Videorna skrivs till `<mapp>\out`.
+
+## Kodstruktur
+
+| Fil | Ansvar |
+|---|---|
+| `src/main.rs` | Start, fönster |
+| `src/app.rs` | Gränssnitt, tema, tillstånd |
+| `src/preview.rs` | Animerad förhandsvisning av övergångar |
+| `src/pipeline.rs` | Bygget i bakgrundstråd: källa → video → USB |
+| `src/convert.rs` | PowerPoint/PDF/bilder → numrerade bildfiler |
+| `src/encode.rs` | ffmpeg-argument och filtergraf (enhetstestad) |
+| `src/process.rs` | Dolda underprocesser med avbryt och radvis utdata |
+| `src/drives.rs` | USB-enheter via Win32 |
+| `src/profiles.rs` | Skärmprofiler |
+| `src/transitions.rs` | Övergångar |
+| `src/tools.rs` | Hittar ffmpeg, PowerPoint och LibreOffice |
+
+## Nästa steg (idéer)
+
+- **Mindre ffmpeg:** ett eget bygge med bara libx264, png/jpeg/webp-avkodare och de
+  filter som används. Det borde bli ca 5–10 MB i stället för 95 MB.
+- Ikon och versionsinfo i exe-filen. Installationsprogram eller ett zip-paket.
+- Miniatyrbilder i bildlistan, dra för att sortera.
+- Ljud/bakgrundsmusik.
+- Mata ut USB-minnet säkert efter bygget.

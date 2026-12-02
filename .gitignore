@@ -1,0 +1,6 @@
+/target
+/dist
+
+# Externa binärer checkas inte in (se README).
+/tools/*
+!/tools/README.md

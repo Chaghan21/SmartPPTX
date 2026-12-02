@@ -1,0 +1,19 @@
+[package]
+name = "smartpptx"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
+windows = { version = "0.101.0", features = ["Data_Pdf", "Storage", "Storage_Streams", "Foundation", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_Registry", "Win32_System_WinRT"] }
+
+# Liten exe: optimera för storlek, länka allt i ett pass och strippa symboler.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

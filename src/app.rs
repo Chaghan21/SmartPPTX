@@ -1,0 +1,598 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+
+use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
+use serde::{Deserialize, Serialize};
+
+use crate::convert;
+use crate::drives::{self, Drive};
+use crate::pipeline::{self, Job, Msg, Source};
+use crate::preview;
+use crate::process::Cancel;
+use crate::profiles::Display;
+use crate::tools;
+use crate::transitions::Transition;
+
+pub mod theme {
+    use super::Color32;
+    pub const BG: Color32 = Color32::from_rgb(0x0f, 0x11, 0x16);
+    pub const CARD: Color32 = Color32::from_rgb(0x18, 0x1b, 0x22);
+    pub const CARD_HI: Color32 = Color32::from_rgb(0x20, 0x24, 0x2d);
+    pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2f, 0x3a);
+    pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xee);
+    pub const MUTED: Color32 = Color32::from_rgb(0x8b, 0x93, 0xa7);
+    pub const ACCENT: Color32 = Color32::from_rgb(0x4f, 0x8c, 0xff);
+    pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x1d, 0x2b, 0x48);
+    pub const OK: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
+    pub const WARN: Color32 = Color32::from_rgb(0xd2, 0x99, 0x22);
+    pub const ERR: Color32 = Color32::from_rgb(0xf8, 0x51, 0x49);
+}
+use theme::*;
+
+/// Inställningar som sparas mellan körningar.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Prefs {
+    display: Display,
+    slide_secs: f64,
+    transition: Transition,
+    trans_secs: f64,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { display: Display::ModernTv, slide_secs: 8.0, transition: Transition::Fade, trans_secs: 1.0 }
+    }
+}
+
+struct Running {
+    rx: Receiver<Msg>,
+    cancel: Cancel,
+    progress: f32,
+    status: String,
+}
+
+enum Outcome {
+    Done(PathBuf),
+    Failed(String),
+    Cancelled,
+}
+
+pub struct SmartApp {
+    prefs: Prefs,
+    source: Option<Source>,
+    selected_img: Option<usize>,
+    drives: Vec<Drive>,
+    target: Option<PathBuf>,
+    file_name: String,
+    ffmpeg: Option<PathBuf>,
+    can_read_pptx: bool,
+    running: Option<Running>,
+    outcome: Option<Outcome>,
+}
+
+impl SmartApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        apply_theme(&cc.egui_ctx);
+        let prefs = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        let drives = drives::removable();
+        let mut app = Self {
+            prefs,
+            source: None,
+            selected_img: None,
+            target: drives.first().map(|d| d.root.clone()),
+            drives,
+            file_name: String::new(),
+            ffmpeg: tools::ffmpeg(),
+            can_read_pptx: tools::powerpoint_installed() || tools::soffice().is_some(),
+            running: None,
+            outcome: None,
+        };
+        // Filer som skickas som argument (dra till exe-ikonen / "Öppna med").
+        let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
+        if !args.is_empty() {
+            app.handle_paths(args);
+        }
+        app
+    }
+
+    // ---------- källa ----------
+
+    fn set_document(&mut self, p: PathBuf) {
+        self.file_name = stem(&p);
+        self.source = Some(Source::Document(p));
+        self.outcome = None;
+    }
+
+    fn add_images(&mut self, mut imgs: Vec<PathBuf>, name_hint: Option<String>) {
+        if imgs.is_empty() {
+            return;
+        }
+        match &mut self.source {
+            Some(Source::Images(list)) => list.append(&mut imgs),
+            _ => {
+                self.file_name = name_hint.unwrap_or_else(|| "Bildspel".into());
+                self.source = Some(Source::Images(imgs));
+            }
+        }
+        self.selected_img = None;
+        self.outcome = None;
+    }
+
+    fn handle_paths(&mut self, paths: Vec<PathBuf>) {
+        if let Some(doc) = paths.iter().find(|p| convert::is_document(p)) {
+            self.set_document(doc.clone());
+            return;
+        }
+        for p in &paths {
+            if p.is_dir() {
+                let imgs = convert::images_in_folder(p);
+                self.add_images(imgs, Some(stem(p)));
+            }
+        }
+        let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file() && convert::is_image(p)).collect();
+        self.add_images(files, None);
+    }
+
+    // ---------- bygg ----------
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let (Some(source), Some(target)) = (self.source.clone(), self.target.clone()) else { return };
+        let job = Job {
+            source,
+            target_dir: target,
+            file_name: self.file_name.clone(),
+            display: self.prefs.display,
+            slide_secs: self.prefs.slide_secs,
+            transition: self.prefs.transition,
+            trans_secs: self.prefs.trans_secs,
+        };
+        let (tx, rx) = mpsc::channel();
+        let cancel = Cancel::default();
+        let c2 = cancel.clone();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || pipeline::run(job, c2, tx, move || ctx2.request_repaint()));
+        self.outcome = None;
+        self.running = Some(Running { rx, cancel, progress: 0.0, status: "Startar…".into() });
+    }
+
+    fn poll(&mut self) {
+        let Some(r) = &mut self.running else { return };
+        let mut finished = None;
+        while let Ok(m) = r.rx.try_recv() {
+            match m {
+                Msg::Progress(f, s) => {
+                    r.progress = f;
+                    r.status = s;
+                }
+                Msg::Done(p) => finished = Some(Outcome::Done(p)),
+                Msg::Failed(e) => finished = Some(Outcome::Failed(e)),
+                Msg::Cancelled => finished = Some(Outcome::Cancelled),
+            }
+        }
+        if let Some(o) = finished {
+            self.running = None;
+            self.outcome = Some(o);
+            self.drives = drives::removable(); // uppdatera ledigt utrymme
+        }
+    }
+
+    fn image_count(&self) -> Option<usize> {
+        match &self.source {
+            Some(Source::Images(v)) => Some(v.len()),
+            _ => None,
+        }
+    }
+
+    fn missing(&self) -> Option<&'static str> {
+        if self.ffmpeg.is_none() {
+            return Some("ffmpeg.exe saknas – se README");
+        }
+        match &self.source {
+            None => return Some("Välj en presentation, PDF eller bilder"),
+            Some(Source::Images(v)) if v.is_empty() => return Some("Lägg till minst en bild"),
+            _ => {}
+        }
+        if self.target.is_none() {
+            return Some("Välj USB-minne eller mapp");
+        }
+        None
+    }
+
+    // ---------- UI ----------
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("SmartPPTX").size(22.0).strong().color(TEXT));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Presentationer till video för TV via USB").color(MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                match &self.ffmpeg {
+                    Some(p) => pill(ui, "ffmpeg OK", OK).on_hover_text(p.display().to_string()),
+                    None => pill(ui, "ffmpeg saknas", ERR).on_hover_text("Lägg ffmpeg.exe bredvid programmet eller i tools/"),
+                };
+            });
+        });
+    }
+
+    fn source_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "1", "Källa", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Välj presentation / PDF…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Presentation eller PDF", &[&convert::SLIDE_EXTS[..], &convert::PDF_EXTS[..]].concat())
+                        .pick_file()
+                    {
+                        self.set_document(p);
+                    }
+                }
+                if ui.button("Välj bilder…").clicked() {
+                    if let Some(v) = rfd::FileDialog::new().add_filter("Bilder", &convert::IMAGE_EXTS).pick_files() {
+                        let mut v = v;
+                        v.sort();
+                        self.add_images(v, None);
+                    }
+                }
+                if ui.button("Välj bildmapp…").clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        let imgs = convert::images_in_folder(&d);
+                        if imgs.is_empty() {
+                            self.outcome = Some(Outcome::Failed(format!("Mappen innehåller inga bilder: {}", d.display())));
+                        }
+                        self.add_images(imgs, Some(stem(&d)));
+                    }
+                }
+            });
+            ui.label(RichText::new("…eller dra och släpp filer/mappar i fönstret").small().color(MUTED));
+            ui.add_space(6.0);
+
+            let mut clear = false;
+            match &mut self.source {
+                None => {
+                    ui.label(RichText::new("Inget valt ännu").color(MUTED));
+                }
+                Some(Source::Document(p)) => {
+                    let is_pdf = convert::ext_of(p) == "pdf";
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if is_pdf { "PDF" } else { "Presentation" }).small().color(ACCENT));
+                        ui.label(RichText::new(file_name(p)).strong());
+                        if ui.small_button("×").on_hover_text("Ta bort").clicked() {
+                            clear = true;
+                        }
+                    });
+                    if !is_pdf && !self.can_read_pptx {
+                        ui.colored_label(WARN, "PowerPoint/LibreOffice hittades inte. Spara som PDF och välj den i stället.");
+                    }
+                }
+                Some(Source::Images(list)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{} bilder", list.len())).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Rensa").clicked() {
+                                clear = true;
+                            }
+                            let sel = self.selected_img.filter(|&i| i < list.len());
+                            if ui.add_enabled(sel.is_some(), egui::Button::new("Ta bort").small()).clicked() {
+                                let i = sel.unwrap();
+                                list.remove(i);
+                                self.selected_img = if list.is_empty() { None } else { Some(i.min(list.len() - 1)) };
+                            }
+                            if ui.add_enabled(sel.is_some_and(|i| i + 1 < list.len()), egui::Button::new("Ned").small()).clicked() {
+                                let i = sel.unwrap();
+                                list.swap(i, i + 1);
+                                self.selected_img = Some(i + 1);
+                            }
+                            if ui.add_enabled(sel.is_some_and(|i| i > 0), egui::Button::new("Upp").small()).clicked() {
+                                let i = sel.unwrap();
+                                list.swap(i, i - 1);
+                                self.selected_img = Some(i - 1);
+                            }
+                        });
+                    });
+                    egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(4)).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
+                            for (i, p) in list.iter().enumerate() {
+                                let txt = format!("{:>3}.  {}", i + 1, file_name(p));
+                                if ui.selectable_label(self.selected_img == Some(i), txt).clicked() {
+                                    self.selected_img = Some(i);
+                                }
+                            }
+                        });
+                    });
+                    if list.is_empty() {
+                        clear = true;
+                    }
+                }
+            }
+            if clear {
+                self.source = None;
+                self.selected_img = None;
+            }
+        });
+    }
+
+    fn target_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "2", "Spara till", |ui| {
+            // Knapparna läggs från höger så att listan fyller resten av bredden.
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Mapp…").on_hover_text("Välj valfri mapp").clicked() {
+                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                        self.target = Some(d);
+                    }
+                }
+                if ui.button("Sök").on_hover_text("Leta efter USB-minnen igen").clicked() {
+                    self.drives = drives::removable();
+                    if self.target.is_none() {
+                        self.target = self.drives.first().map(|d| d.root.clone());
+                    }
+                }
+                let current = match &self.target {
+                    Some(t) => self.drives.iter().find(|d| &d.root == t).map(Drive::display).unwrap_or_else(|| t.display().to_string()),
+                    None => "Välj USB-minne…".into(),
+                };
+                egui::ComboBox::from_id_salt("target")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        if self.drives.is_empty() {
+                            ui.label(RichText::new("Inga USB-minnen hittades").color(MUTED));
+                        }
+                        for d in &self.drives {
+                            ui.selectable_value(&mut self.target, Some(d.root.clone()), d.display());
+                        }
+                    });
+            });
+            if self.drives.is_empty() && self.target.is_none() {
+                ui.label(RichText::new("Sätt i ett USB-minne och tryck Sök").small().color(MUTED));
+            }
+            ui.add_space(4.0);
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(".mp4").color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.file_name).hint_text("Bildspel").desired_width(ui.available_width() - 70.0));
+                ui.label("Filnamn");
+            });
+        });
+    }
+
+    fn display_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "3", "Skärm", |ui| {
+            ui.columns(Display::ALL.len(), |cols| {
+                for (col, d) in cols.iter_mut().zip(Display::ALL) {
+                    let selected = self.prefs.display == d;
+                    let resp = egui::Frame::new()
+                        .fill(if selected { ACCENT_DIM } else { CARD_HI })
+                        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { BORDER }))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(col, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new(d.title()).strong().color(TEXT));
+                            ui.label(RichText::new(d.subtitle()).small().color(MUTED));
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
+                        self.prefs.display = d;
+                    }
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            });
+        });
+    }
+
+    fn slideshow_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "4", "Bildspel", |ui| {
+            egui::Grid::new("slideshow").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                ui.label("Visningstid");
+                ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=120.0).logarithmic(true).suffix(" s").max_decimals(1));
+                ui.end_row();
+
+                ui.label("Övergång");
+                egui::ComboBox::from_id_salt("transition")
+                    .width(200.0)
+                    .selected_text(self.prefs.transition.label())
+                    .show_ui(ui, |ui| {
+                        for t in Transition::ALL {
+                            ui.selectable_value(&mut self.prefs.transition, t, t.label());
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Övergångstid");
+                let has_trans = self.prefs.transition != Transition::None;
+                ui.add_enabled(has_trans, egui::Slider::new(&mut self.prefs.trans_secs, 0.2..=3.0).step_by(0.1).suffix(" s"));
+                ui.end_row();
+            });
+
+            ui.add_space(8.0);
+            let animate = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+            preview::show(ui, self.prefs.transition, self.prefs.trans_secs as f32, animate);
+
+            if let Some(n) = self.image_count().filter(|&n| n > 0) {
+                let timing = crate::encode::Timing {
+                    slide_secs: self.prefs.slide_secs,
+                    trans_secs: self.prefs.trans_secs,
+                    transition: self.prefs.transition,
+                };
+                let secs = timing.total_secs(n).round() as u64;
+                ui.label(RichText::new(format!("Videons längd: {} min {} s  ·  {n} bilder", secs / 60, secs % 60)).small().color(MUTED));
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        if let Some(r) = &self.running {
+            ui.horizontal(|ui| {
+                ui.add(egui::ProgressBar::new(r.progress).desired_width(ui.available_width() - 100.0).fill(ACCENT).corner_radius(CornerRadius::same(6)));
+                if ui.add_sized([90.0, 28.0], egui::Button::new("Avbryt")).clicked() {
+                    r.cancel.cancel();
+                }
+            });
+            ui.label(RichText::new(&r.status).color(MUTED));
+            return;
+        }
+
+        let missing = self.missing();
+        ui.horizontal(|ui| {
+            let btn = egui::Button::new(RichText::new("Skapa video").size(16.0).strong().color(Color32::WHITE))
+                .fill(if missing.is_none() { ACCENT } else { CARD_HI })
+                .corner_radius(CornerRadius::same(8))
+                .min_size(Vec2::new(180.0, 40.0));
+            if ui.add_enabled(missing.is_none(), btn).clicked() {
+                let ctx = ui.ctx().clone();
+                self.start(&ctx);
+            }
+            ui.add_space(10.0);
+            match (&self.outcome, missing) {
+                (Some(Outcome::Done(p)), _) => {
+                    ui.colored_label(OK, format!("Klart: {}", p.display()));
+                    if ui.button("Visa i Utforskaren").clicked() {
+                        reveal(p);
+                    }
+                }
+                (Some(Outcome::Failed(e)), _) => {
+                    ui.colored_label(ERR, "Något gick fel:");
+                    ui.add(egui::Label::new(RichText::new(e).color(ERR).small()).wrap());
+                }
+                (Some(Outcome::Cancelled), _) => {
+                    ui.colored_label(WARN, "Avbrutet.");
+                }
+                (None, Some(m)) => {
+                    ui.label(RichText::new(m).color(MUTED));
+                }
+                (None, None) => {
+                    ui.label(RichText::new("Redo!").color(MUTED));
+                }
+            }
+        });
+    }
+
+    fn drop_zone(&mut self, ui: &mut egui::Ui) {
+        let (hovering, dropped) = ui.ctx().input(|i| {
+            (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>())
+        });
+        if !dropped.is_empty() && self.running.is_none() {
+            self.handle_paths(dropped);
+        }
+        if hovering {
+            let rect = ui.ctx().content_rect();
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(190));
+            painter.rect_stroke(rect.shrink(16.0), 12.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, "Släpp för att lägga till", egui::FontId::proportional(24.0), TEXT);
+        }
+    }
+}
+
+impl eframe::App for SmartApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll();
+        let busy = self.running.is_some();
+
+        egui::Panel::top("header")
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 6 }))
+            .show(ui, |ui| self.header(ui));
+
+        egui::Panel::bottom("footer")
+            .frame(egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(20, 12)))
+            .show(ui, |ui| self.footer(ui));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(20, 8)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.columns(2, |cols| {
+                            self.source_card(&mut cols[0]);
+                            cols[0].add_space(12.0);
+                            self.target_card(&mut cols[0]);
+                            self.display_card(&mut cols[1]);
+                            cols[1].add_space(12.0);
+                            self.slideshow_card(&mut cols[1]);
+                        });
+                    });
+                });
+            });
+
+        self.drop_zone(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, eframe::APP_KEY, &self.prefs);
+    }
+}
+
+// ---------- hjälpfunktioner ----------
+
+fn apply_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |s| {
+        let v = &mut s.visuals;
+        v.panel_fill = BG;
+        v.window_fill = CARD;
+        v.extreme_bg_color = BG;
+        v.faint_bg_color = CARD_HI;
+        v.override_text_color = Some(TEXT);
+        v.hyperlink_color = ACCENT;
+        v.selection.bg_fill = ACCENT_DIM;
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        let r = CornerRadius::same(6);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.corner_radius = r;
+        }
+        v.widgets.inactive.weak_bg_fill = CARD_HI;
+        v.widgets.inactive.bg_fill = CARD_HI;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x2a, 0x30, 0x3c);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.active.weak_bg_fill = ACCENT_DIM;
+        v.slider_trailing_fill = true;
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+        s.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        s.spacing.slider_width = 200.0;
+    });
+}
+
+fn card(ui: &mut egui::Ui, num: &str, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                egui::Frame::new().fill(ACCENT_DIM).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(7, 1)).show(ui, |ui| {
+                    ui.label(RichText::new(num).strong().color(ACCENT));
+                });
+                ui.label(RichText::new(title).size(16.0).strong());
+            });
+            ui.add_space(6.0);
+            add(ui);
+        });
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.15))
+        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| ui.label(RichText::new(text).small().color(color)))
+        .response
+}
+
+fn stem(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Bildspel".into())
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn reveal(p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
+}
