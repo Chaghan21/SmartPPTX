@@ -39,6 +39,9 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item "target\release\smartpptx.exe" "$out\SmartPPTX-x64.exe"
 if (Test-Path "tools\ffmpeg.exe") {
     Copy-Item "tools\ffmpeg.exe" "$out\ffmpeg.exe"
+    # GPL: licenser och bygginfo följer med ffmpeg.exe.
+    $lic = New-Item -ItemType Directory -Force "$out\ffmpeg-licens"
+    Get-ChildItem "tools" -Include "LICENSE-*.txt", "BUILDINFO.txt" -File -Recurse | Copy-Item -Destination $lic
 } else {
     Write-Warning "tools\ffmpeg.exe saknas - dist\SmartPPTX blir utan ffmpeg."
 }

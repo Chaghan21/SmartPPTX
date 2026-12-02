@@ -50,7 +50,7 @@ källa ──► bilder i temp-mapp ──► ffmpeg (filtergraf) ──► temp
 |---|---|---|
 | PowerPoint → PNG | Installerad PowerPoint, styrd direkt från Rust via COM (ingen PowerShell). Reserv: installerad LibreOffice → PDF | 0 MB |
 | PDF → PNG | Windows inbyggda PDF-motor (`Windows.Data.Pdf`) | 0 MB |
-| Bilder → MP4 | `ffmpeg.exe` (libx264, `xfade`/`concat`) | ~95 MB |
+| Bilder → MP4 | Egen minimal `ffmpeg.exe` (libx264, `xfade`/`concat`), byggd i GitHub Actions | ~5 MB |
 
 Videon kodas i en temp-mapp och kopieras sedan till USB-minnet
 (`.part` → byt namn). En avbruten körning lämnar därför ingen trasig fil.
@@ -65,7 +65,8 @@ läggs mellan bilderna. Total längd = n·visning + (n−1)·övergång.
 |---|---|---|
 | Programmet | PyInstaller + PyQt6 + PyMuPDF | **8 MB** exe |
 | Office-konvertering | LibreOffice buntad (566 MB) | använder installerad PowerPoint (0 MB) |
-| ffmpeg | 95 MB | 95 MB (kan krympas, se nedan) |
+| ffmpeg | 95 MB | **5 MB** (eget minimalt bygge, se [tools/README.md](tools/README.md)) |
+| **Totalt** | **~700 MB** | **~13 MB** |
 
 ## Bygga
 
@@ -76,7 +77,7 @@ Krav:
    och deras DLL:er från [WinLibs](https://winlibs.com) till
    `%USERPROFILE%\mingw64\bin` (ca 7 MB). Med MSVC-toolchain (Visual Studio C++)
    behövs inte detta.
-3. **ffmpeg.exe** i `tools/` (se [tools/README.md](tools/README.md)).
+3. **ffmpeg.exe** i `tools/`: kör `.\tools\fetch-ffmpeg.ps1` (se [tools/README.md](tools/README.md)).
 
 ```powershell
 .\build.ps1 -Run     # starta i debug-läge
@@ -118,8 +119,6 @@ utan Office.
 
 ## Nästa steg (idéer)
 
-- **Mindre ffmpeg:** ett eget bygge med bara libx264, png/jpeg/webp-avkodare och de
-  filter som används. Det borde bli ca 5–10 MB i stället för 95 MB.
 - Ikon och versionsinfo i exe-filen.
 - Miniatyrbilder i bildlistan, dra för att sortera.
 - Ljud/bakgrundsmusik.
