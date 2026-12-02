@@ -6,9 +6,11 @@ mod convert;
 mod drives;
 mod encode;
 mod pipeline;
+mod powerpoint;
 mod preview;
 mod process;
 mod profiles;
+mod screen;
 mod tools;
 mod transitions;
 

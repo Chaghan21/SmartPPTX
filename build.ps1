@@ -1,7 +1,7 @@
 <#
   Bygger SmartPPTX och lägger en färdig mapp i dist\:
-    dist\SmartPPTX\SmartPPTX.exe
-    dist\SmartPPTX\ffmpeg.exe   (kopieras från tools\ om den finns)
+    dist\SmartPPTX\SmartPPTX-x64.exe   (64-bitars Windows 10/11)
+    dist\SmartPPTX\ffmpeg.exe          (kopieras från tools\ om den finns)
 
   Användning:
     .\build.ps1            # release-bygge + dist
@@ -30,10 +30,15 @@ if ($Test) {
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "Bygget misslyckades" }
 
-$out = New-Item -ItemType Directory -Force "dist\SmartPPTX"
-Copy-Item "target\release\smartpptx.exe" "$out\SmartPPTX.exe" -Force
+# Bygg dist-mappen från början så att inga gamla filer ligger kvar.
+$out = Join-Path $PSScriptRoot "dist\SmartPPTX"
+if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+New-Item -ItemType Directory -Force $out | Out-Null
+
+# Arkitekturen syns i filnamnet: programmet kräver 64-bitars Windows.
+Copy-Item "target\release\smartpptx.exe" "$out\SmartPPTX-x64.exe"
 if (Test-Path "tools\ffmpeg.exe") {
-    Copy-Item "tools\ffmpeg.exe" "$out\ffmpeg.exe" -Force
+    Copy-Item "tools\ffmpeg.exe" "$out\ffmpeg.exe"
 } else {
     Write-Warning "tools\ffmpeg.exe saknas - dist\SmartPPTX blir utan ffmpeg."
 }

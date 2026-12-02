@@ -1,4 +1,4 @@
-//! Körning av externa program (ffmpeg, PowerShell, LibreOffice) utan
+//! Körning av externa program (ffmpeg, LibreOffice) utan
 //! konsolfönster, med radvis utdata och möjlighet att avbryta.
 
 use std::io::{BufRead, BufReader, Read};

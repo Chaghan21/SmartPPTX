@@ -59,3 +59,12 @@ pub fn soffice() -> Option<PathBuf> {
     }
     in_path("soffice.exe")
 }
+
+/// Kan presentationer läsas på den här datorn (PowerPoint eller LibreOffice)?
+/// `SMARTPPTX_NO_OFFICE=1` låtsas att inget finns (för test).
+pub fn office_available() -> bool {
+    if std::env::var_os("SMARTPPTX_NO_OFFICE").is_some_and(|v| v == "1") {
+        return false;
+    }
+    powerpoint_installed() || soffice().is_some()
+}

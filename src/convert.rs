@@ -25,6 +25,10 @@ pub fn is_image(p: &Path) -> bool {
     IMAGE_EXTS.contains(&ext_of(p).as_str())
 }
 
+pub fn is_pdf(p: &Path) -> bool {
+    PDF_EXTS.contains(&ext_of(p).as_str())
+}
+
 pub fn is_document(p: &Path) -> bool {
     let e = ext_of(p);
     SLIDE_EXTS.contains(&e.as_str()) || PDF_EXTS.contains(&e.as_str())
@@ -90,7 +94,7 @@ pub fn document_to_images(doc: &Path, work: &Path, w: u32, h: u32, cancel: &Canc
         bail!("Filtypen .{ext} stöds inte.");
     }
     if tools::powerpoint_installed() {
-        return pptx_via_powerpoint(doc, work, w, h, cancel, progress);
+        return crate::powerpoint::export_slides(doc, &work.join("slides"), w, h, cancel, progress);
     }
     if let Some(soffice) = tools::soffice() {
         progress(0.0, "Konverterar med LibreOffice…");
@@ -101,71 +105,6 @@ pub fn document_to_images(doc: &Path, work: &Path, w: u32, h: u32, cancel: &Canc
         "För att läsa PowerPoint-filer behövs Microsoft PowerPoint eller LibreOffice.\n\
          Alternativ: spara presentationen som PDF och välj PDF-filen i stället."
     )
-}
-
-const PPT_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$src = $env:SPPTX_SRC; $out = $env:SPPTX_OUT
-$maxW = [double]$env:SPPTX_W; $maxH = [double]$env:SPPTX_H
-$app = New-Object -ComObject PowerPoint.Application
-try {
-    # ReadOnly, Untitled=false, WithWindow=false
-    $pres = $app.Presentations.Open($src, -1, 0, 0)
-    try {
-        $sw = $pres.PageSetup.SlideWidth; $sh = $pres.PageSetup.SlideHeight
-        $scale = [Math]::Min($maxW / $sw, $maxH / $sh)
-        $w = [int][Math]::Round($sw * $scale); $h = [int][Math]::Round($sh * $scale)
-        $n = $pres.Slides.Count
-        [Console]::Out.WriteLine("COUNT $n"); [Console]::Out.Flush()
-        $k = 0
-        for ($i = 1; $i -le $n; $i++) {
-            $s = $pres.Slides.Item($i)
-            if ($s.SlideShowTransition.Hidden -eq -1) { continue }
-            $k++
-            $file = Join-Path $out ('{0:D4}.png' -f $k)
-            $s.Export($file, 'PNG', $w, $h)
-            [Console]::Out.WriteLine("SLIDE $i"); [Console]::Out.Flush()
-        }
-    } finally { $pres.Close() }
-} finally {
-    # Stäng bara PowerPoint om användaren inte har egna presentationer öppna.
-    if ($app.Presentations.Count -eq 0) { $app.Quit() }
-    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app)
-}
-"#;
-
-fn pptx_via_powerpoint(doc: &Path, work: &Path, w: u32, h: u32, cancel: &Cancel, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<PathBuf>> {
-    progress(0.0, "Öppnar presentationen i PowerPoint…");
-    let slides_dir = work.join("slides");
-    std::fs::create_dir_all(&slides_dir)?;
-    let script = work.join("export.ps1");
-    // UTF-8 med BOM så att Windows PowerShell 5.1 läser åäö rätt.
-    std::fs::write(&script, [&[0xEF, 0xBB, 0xBF][..], PPT_SCRIPT.as_bytes()].concat())?;
-
-    let mut cmd = process::hidden("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        // Sökvägar skickas som miljövariabler: inga problem med citattecken.
-        .env("SPPTX_SRC", std::path::absolute(doc)?)
-        .env("SPPTX_OUT", &slides_dir)
-        .env("SPPTX_W", w.to_string())
-        .env("SPPTX_H", h.to_string());
-
-    let mut total = 0u32;
-    process::run(cmd, "PowerPoint-export", cancel, |line| {
-        if let Some(n) = line.strip_prefix("COUNT ") {
-            total = n.trim().parse().unwrap_or(0);
-        } else if let Some(i) = line.strip_prefix("SLIDE ") {
-            let i: u32 = i.trim().parse().unwrap_or(0);
-            progress(i as f32 / total.max(1) as f32, &format!("Exporterar bild {i} av {total}…"));
-        }
-    })?;
-
-    let images = sorted_files(&slides_dir)?;
-    if images.is_empty() {
-        bail!("Presentationen innehåller inga (synliga) bilder.");
-    }
-    Ok(images)
 }
 
 fn office_to_pdf(soffice: &Path, doc: &Path, work: &Path, cancel: &Cancel) -> Result<PathBuf> {
@@ -234,12 +173,6 @@ fn render_pdf(pdf: &Path, work: &Path, w: u32, h: u32, cancel: &Cancel, progress
         progress((i + 1) as f32 / n as f32, &format!("Renderar sida {} av {n}…", i + 1));
     }
     Ok(out)
-}
-
-fn sorted_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
-    v.sort();
-    Ok(v)
 }
 
 #[cfg(test)]

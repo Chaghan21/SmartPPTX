@@ -7,11 +7,22 @@ enkelt gränssnitt ([egui](https://github.com/emilk/egui)).
 Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-stödet
 är borttaget.
 
+## Systemkrav
+
+- **64-bitars Windows 10 eller 11 (x64).** Exe-filen heter `SmartPPTX-x64.exe`.
+  32-bitars Windows stöds inte.
+- ARM-datorer (Windows 11 på t.ex. Snapdragon) bör fungera via Windows
+  x64-emulering. Det är inte testat än.
+- Gränssnittet ritas med DirectX 12 via wgpu, som har en mjukvarureserv i Windows.
+- **Presentationer** kräver installerad Microsoft PowerPoint (skrivbordsversionen)
+  eller LibreOffice. Utan dem visar appen bara PDF och bilder.
+  PDF och bilder kräver inget extra.
+
 ## Funktioner
 
-- **Källa:** `.pptx/.ppt/.pptm/.ppsx/.odp`, `.pdf` eller bilder
-  (`png, jpg, bmp, webp, tif`). Välj via knappar, dra och släpp i fönstret eller
-  skicka filer som argument till exe-filen.
+- **Källa:** `.pdf` eller bilder (`png, jpg, bmp, webp, tif`). Med PowerPoint
+  eller LibreOffice installerat även `.pptx/.ppt/.pptm/.ppsx/.odp`. Välj via
+  knappar, dra och släpp i fönstret eller skicka filer som argument till exe-filen.
 - **Dolda bilder** i PowerPoint hoppas över.
 - **Bildlista** med naturlig sortering (bild2 före bild10) och knappar för upp, ned och ta bort.
 - **Mål:** USB-minnen hittas automatiskt (namn, filsystem, ledigt utrymme).
@@ -37,7 +48,7 @@ källa ──► bilder i temp-mapp ──► ffmpeg (filtergraf) ──► temp
 
 | Steg | Teknik | Extra storlek |
 |---|---|---|
-| PowerPoint → PNG | Installerad PowerPoint via COM (PowerShell-skript). Reserv: installerad LibreOffice → PDF | 0 MB |
+| PowerPoint → PNG | Installerad PowerPoint, styrd direkt från Rust via COM (ingen PowerShell). Reserv: installerad LibreOffice → PDF | 0 MB |
 | PDF → PNG | Windows inbyggda PDF-motor (`Windows.Data.Pdf`) | 0 MB |
 | Bilder → MP4 | `ffmpeg.exe` (libx264, `xfade`/`concat`) | ~95 MB |
 
@@ -52,7 +63,7 @@ läggs mellan bilderna. Total längd = n·visning + (n−1)·övergång.
 
 | | v1 (Python) | v2 (Rust) |
 |---|---|---|
-| Programmet | PyInstaller + PyQt6 + PyMuPDF | **5 MB** exe |
+| Programmet | PyInstaller + PyQt6 + PyMuPDF | **8 MB** exe |
 | Office-konvertering | LibreOffice buntad (566 MB) | använder installerad PowerPoint (0 MB) |
 | ffmpeg | 95 MB | 95 MB (kan krympas, se nedan) |
 
@@ -69,7 +80,7 @@ Krav:
 
 ```powershell
 .\build.ps1 -Run     # starta i debug-läge
-.\build.ps1 -Test    # tester + release-bygge -> dist\SmartPPTX\
+.\build.ps1 -Test    # tester + release-bygge -> dist\SmartPPTX\SmartPPTX-x64.exe
 ```
 
 ### Tester
@@ -82,6 +93,10 @@ $env:SMARTPPTX_E2E = "C:\testmapp"; cargo test e2e -- --ignored --nocapture
 Helhetstestet (`e2e`) kör hela kedjan för PPTX, PDF och en bildmapp mot riktiga
 filer. Mappen ska innehålla `Testpresentation.pptx`, `Testdokument.pdf` och en
 undermapp med bilder. Videorna skrivs till `<mapp>\out`.
+
+`SMARTPPTX_NO_OFFICE=1` får appen att bete sig som om varken PowerPoint eller
+LibreOffice fanns. Det är användbart för att testa hur appen ser ut på en dator
+utan Office.
 
 ## Kodstruktur
 
@@ -98,12 +113,14 @@ undermapp med bilder. Videorna skrivs till `<mapp>\out`.
 | `src/profiles.rs` | Skärmprofiler |
 | `src/transitions.rs` | Övergångar |
 | `src/tools.rs` | Hittar ffmpeg, PowerPoint och LibreOffice |
+| `src/powerpoint.rs` | Exporterar bilder ur PowerPoint via COM |
+| `src/screen.rs` | Placerar fönstret inom skärmens användbara yta vid start |
 
 ## Nästa steg (idéer)
 
 - **Mindre ffmpeg:** ett eget bygge med bara libx264, png/jpeg/webp-avkodare och de
   filter som används. Det borde bli ca 5–10 MB i stället för 95 MB.
-- Ikon och versionsinfo i exe-filen. Installationsprogram eller ett zip-paket.
+- Ikon och versionsinfo i exe-filen.
 - Miniatyrbilder i bildlistan, dra för att sortera.
 - Ljud/bakgrundsmusik.
 - Mata ut USB-minnet säkert efter bygget.

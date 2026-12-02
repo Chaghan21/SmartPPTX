@@ -67,6 +67,8 @@ pub struct SmartApp {
     file_name: String,
     ffmpeg: Option<PathBuf>,
     can_read_pptx: bool,
+    /// Fönstret har placerats inom skärmens användbara yta.
+    placed: bool,
     running: Option<Running>,
     outcome: Option<Outcome>,
 }
@@ -84,7 +86,8 @@ impl SmartApp {
             drives,
             file_name: String::new(),
             ffmpeg: tools::ffmpeg(),
-            can_read_pptx: tools::powerpoint_installed() || tools::soffice().is_some(),
+            can_read_pptx: tools::office_available(),
+            placed: false,
             running: None,
             outcome: None,
         };
@@ -119,9 +122,21 @@ impl SmartApp {
         self.outcome = None;
     }
 
+    /// Kan den här datorn läsa filen? Presentationer kräver PowerPoint/LibreOffice.
+    fn can_open(&self, p: &Path) -> bool {
+        convert::is_pdf(p) || (self.can_read_pptx && convert::is_document(p))
+    }
+
     fn handle_paths(&mut self, paths: Vec<PathBuf>) {
-        if let Some(doc) = paths.iter().find(|p| convert::is_document(p)) {
+        if let Some(doc) = paths.iter().find(|p| self.can_open(p)) {
             self.set_document(doc.clone());
+            return;
+        }
+        // En presentation släpptes men går inte att läsa här: säg det bara då.
+        if paths.iter().any(|p| convert::is_document(p)) && !paths.iter().any(|p| p.is_dir() || convert::is_image(p)) {
+            self.outcome = Some(Outcome::Failed(
+                "PowerPoint-filer kan inte läsas på den här datorn (PowerPoint/LibreOffice saknas). Spara presentationen som PDF och välj den.".into(),
+            ));
             return;
         }
         for p in &paths {
@@ -218,11 +233,14 @@ impl SmartApp {
     fn source_card(&mut self, ui: &mut egui::Ui) {
         card(ui, "1", "Källa", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Välj presentation / PDF…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("Presentation eller PDF", &[&convert::SLIDE_EXTS[..], &convert::PDF_EXTS[..]].concat())
-                        .pick_file()
-                    {
+                // Presentationer erbjuds bara om PowerPoint/LibreOffice finns.
+                let (label, filter, exts) = if self.can_read_pptx {
+                    ("Välj presentation / PDF…", "Presentation eller PDF", [&convert::SLIDE_EXTS[..], &convert::PDF_EXTS[..]].concat())
+                } else {
+                    ("Välj PDF…", "PDF", convert::PDF_EXTS.to_vec())
+                };
+                if ui.button(label).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter(filter, &exts).pick_file() {
                         self.set_document(p);
                     }
                 }
@@ -260,9 +278,6 @@ impl SmartApp {
                             clear = true;
                         }
                     });
-                    if !is_pdf && !self.can_read_pptx {
-                        ui.colored_label(WARN, "PowerPoint/LibreOffice hittades inte. Spara som PDF och välj den i stället.");
-                    }
                 }
                 Some(Source::Images(list)) => {
                     ui.horizontal(|ui| {
@@ -488,6 +503,9 @@ impl SmartApp {
 
 impl eframe::App for SmartApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.placed {
+            self.placed = crate::screen::center_in_work_area(ui.ctx());
+        }
         self.poll();
         let busy = self.running.is_some();
 
