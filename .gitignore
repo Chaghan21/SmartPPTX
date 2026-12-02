@@ -4,3 +4,5 @@
 # Externa binärer checkas inte in (se README).
 /tools/*
 !/tools/README.md
+!/tools/fetch-ffmpeg.ps1
+/ffmpeg-build

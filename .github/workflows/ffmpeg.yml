@@ -1,0 +1,59 @@
+# Bygger en minimal ffmpeg.exe för SmartPPTX (se ffmpeg/build.sh).
+# Resultatet publiceras på grenen `ffmpeg-bin` (skrivs över varje gång) och som
+# artefakt. Vid fel publiceras byggloggen på grenen `ffmpeg-log`.
+name: ffmpeg
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - ffmpeg/**
+      - .github/workflows/ffmpeg.yml
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Installera korskompilator
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q mingw-w64 nasm make pkg-config
+
+      - name: Bygg ffmpeg
+        run: bash ffmpeg/build.sh 2>&1 | tee build.log
+
+      - name: Ladda upp artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-smartpptx-x64
+          path: ffmpeg-build/out/
+
+      - name: Publicera på grenen ffmpeg-bin
+        run: |
+          cd ffmpeg-build/out
+          git init -q -b ffmpeg-bin
+          git add -A
+          git -c user.name="github-actions" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "ffmpeg för SmartPPTX (${GITHUB_SHA::7})"
+          git push -f -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ffmpeg-bin
+
+      - name: Publicera bygglogg vid fel
+        if: failure()
+        run: |
+          mkdir -p logdir
+          cp build.log logdir/ 2>/dev/null || true
+          cp ffmpeg-build/src/ffmpeg/ffbuild/config.log logdir/ 2>/dev/null || true
+          cp ffmpeg-build/src/x264/config.log logdir/x264-config.log 2>/dev/null || true
+          cd logdir
+          git init -q -b ffmpeg-log
+          git add -A
+          git -c user.name="github-actions" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "ffmpeg-bygglogg (${GITHUB_SHA::7})"
+          git push -f -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ffmpeg-log
