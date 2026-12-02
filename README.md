@@ -103,7 +103,8 @@ utan Office.
 
 | Fil | Ansvar |
 |---|---|
-| `src/main.rs` | Start, fönster |
+| `src/main.rs` | Start, fönster, fönsterikon |
+| `build.rs` | Bäddar in ikon (`assets/icon.ico`) och versionsinfo (från `Cargo.toml`) i exe-filen, utan resurskompilator |
 | `src/app.rs` | Gränssnitt, tema, tillstånd |
 | `src/preview.rs` | Animerad förhandsvisning av övergångar |
 | `src/pipeline.rs` | Bygget i bakgrundstråd: källa → video → USB |
@@ -119,7 +120,6 @@ utan Office.
 
 ## Nästa steg (idéer)
 
-- Ikon och versionsinfo i exe-filen.
 - Miniatyrbilder i bildlistan, dra för att sortera.
 - Ljud/bakgrundsmusik.
 - Mata ut USB-minnet säkert efter bygget.

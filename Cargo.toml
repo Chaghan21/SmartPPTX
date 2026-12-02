@@ -2,6 +2,9 @@
 name = "smartpptx"
 version = "0.1.0"
 edition = "2024"
+# description, authors och version hamnar i exe-filens versionsinformation (build.rs).
+description = "SmartPPTX – presentationer till video för TV (x64)"
+authors = ["ChaghanGames"]
 
 [dependencies]
 anyhow = "1.0.105"
