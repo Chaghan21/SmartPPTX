@@ -393,7 +393,7 @@ impl SmartApp {
     }
 
     fn target_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "2", "Spara till", |ui| {
+        card(ui, "3", "Spara till", |ui| {
             // Knapparna läggs från höger så att listan fyller resten av bredden.
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Mapp…").on_hover_text("Välj valfri mapp").clicked() {
@@ -437,7 +437,7 @@ impl SmartApp {
     }
 
     fn display_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "3", "Skärm", |ui| {
+        card(ui, "4", "Skärm", |ui| {
             ui.columns(Display::ALL.len(), |cols| {
                 for (col, d) in cols.iter_mut().zip(Display::ALL) {
                     let selected = self.prefs.display == d;
@@ -463,7 +463,7 @@ impl SmartApp {
     }
 
     fn slideshow_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "4", "Bildspel", |ui| {
+        card(ui, "5", "Bildspel", |ui| {
             egui::Grid::new("slideshow").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
                 ui.label("Visningstid");
                 if self.fit_to_audio() {
@@ -506,57 +506,57 @@ impl SmartApp {
     }
 
     fn audio_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "5", "Ljud (valfritt)", |ui| {
-            ui.horizontal(|ui| {
-                let label = if self.audio.is_some() { "Byt ljudfil…" } else { "Välj ljudfil…" };
-                if ui.button(label).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("Ljud", &audio::AUDIO_EXTS).pick_file() {
-                        let ctx = ui.ctx().clone();
-                        self.set_audio(p, Some(&ctx));
-                    }
-                }
-                if self.audio.is_none() {
-                    ui.label(RichText::new("t.ex. bakgrundsmusik").small().color(MUTED));
-                }
-            });
-            let Some(a) = &self.audio else {
-                ui.label(RichText::new("Utan ljudfil blir videon tyst.").small().color(MUTED));
-                return;
-            };
+        card(ui, "2", "Ljud (valfritt)", |ui| {
+            let mut pick = false;
             let mut remove = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Ljud").small().color(ACCENT));
-                ui.label(RichText::new(file_name(&a.path)).strong());
-                match (a.secs, &a.probe) {
-                    (Some(s), _) => ui.label(RichText::new(audio::clock(s)).color(MUTED)),
-                    (None, Some(_)) => ui.label(RichText::new("läser…").small().color(MUTED)),
-                    (None, None) => ui.label(RichText::new("okänd längd").small().color(WARN)),
-                };
-                if ui.small_button("×").on_hover_text("Ta bort ljudet").clicked() {
-                    remove = true;
+            ui.horizontal(|ui| match &self.audio {
+                None => {
+                    pick = ui.button("Välj ljudfil…").clicked();
+                    ui.label(RichText::new("t.ex. bakgrundsmusik – utan ljudfil blir videon tyst").small().color(MUTED));
+                }
+                Some(a) => {
+                    ui.label(RichText::new("Ljud").small().color(ACCENT));
+                    ui.add(egui::Label::new(RichText::new(file_name(&a.path)).strong()).truncate());
+                    match (a.secs, &a.probe) {
+                        (Some(s), _) => ui.label(RichText::new(audio::clock(s)).color(MUTED)),
+                        (None, Some(_)) => ui.label(RichText::new("läser…").small().color(MUTED)),
+                        (None, None) => ui.label(RichText::new("okänd längd").small().color(WARN)),
+                    };
+                    if ui.small_button("×").on_hover_text("Ta bort ljudet").clicked() {
+                        remove = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pick = ui.button("Byt…").on_hover_text("Välj en annan ljudfil").clicked();
+                    });
                 }
             });
-            ui.add_space(4.0);
-            egui::Grid::new("audio").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-                ui.label("Olika längd");
+            if pick {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Ljud", &audio::AUDIO_EXTS).pick_file() {
+                    let ctx = ui.ctx().clone();
+                    self.set_audio(p, Some(&ctx));
+                }
+            }
+            if remove {
+                self.audio = None;
+            }
+            if self.audio.is_none() {
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("audio_fit")
-                    .width(240.0)
+                    .width(250.0)
                     .selected_text(self.prefs.audio_fit.label())
                     .show_ui(ui, |ui| {
                         for f in AudioFit::ALL {
                             ui.selectable_value(&mut self.prefs.audio_fit, f, f.label());
                         }
-                    });
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut self.prefs.audio_fade, "Tona ut ljudet i slutet");
-                ui.end_row();
+                    })
+                    .response
+                    .on_hover_text("Vad som händer när ljudet och bildspelet är olika långa");
+                ui.checkbox(&mut self.prefs.audio_fade, "Tona ut i slutet");
             });
             if let Some(text) = self.audio_note() {
                 ui.label(RichText::new(text).small().color(MUTED));
-            }
-            if remove {
-                self.audio = None;
             }
         });
     }
@@ -673,12 +673,12 @@ impl eframe::App for SmartApp {
                         ui.columns(2, |cols| {
                             self.source_card(&mut cols[0]);
                             cols[0].add_space(12.0);
+                            self.audio_card(&mut cols[0]);
+                            cols[0].add_space(12.0);
                             self.target_card(&mut cols[0]);
                             self.display_card(&mut cols[1]);
                             cols[1].add_space(12.0);
                             self.slideshow_card(&mut cols[1]);
-                            cols[1].add_space(12.0);
-                            self.audio_card(&mut cols[1]);
                         });
                     });
                 });

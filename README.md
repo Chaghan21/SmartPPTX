@@ -58,7 +58,7 @@ källa ──► bilder i temp-mapp ──► ffmpeg (filtergraf) ──► temp
 |---|---|---|
 | PowerPoint → PNG | Installerad PowerPoint, styrd direkt från Rust via COM (ingen PowerShell). Reserv: installerad LibreOffice → PDF | 0 MB |
 | PDF → PNG | Windows inbyggda PDF-motor (`Windows.Data.Pdf`) | 0 MB |
-| Bilder (+ ljud) → MP4 | Egen minimal `ffmpeg.exe` (libx264, AAC, `xfade`/`concat`), byggd i GitHub Actions | ~5 MB |
+| Bilder (+ ljud) → MP4 | Egen minimal `ffmpeg.exe` (libx264, AAC, `xfade`/`concat`), byggd i GitHub Actions | ~7 MB |
 
 Videon kodas i en temp-mapp och kopieras sedan till USB-minnet
 (`.part` → byt namn). En avbruten körning lämnar därför ingen trasig fil.
@@ -73,8 +73,8 @@ läggs mellan bilderna. Total längd = n·visning + (n−1)·övergång.
 |---|---|---|
 | Programmet | PyInstaller + PyQt6 + PyMuPDF | **8 MB** exe |
 | Office-konvertering | LibreOffice buntad (566 MB) | använder installerad PowerPoint (0 MB) |
-| ffmpeg | 95 MB | **5 MB** (eget minimalt bygge, se [tools/README.md](tools/README.md)) |
-| **Totalt** | **~700 MB** | **~13 MB** |
+| ffmpeg | 95 MB | **7 MB** (eget minimalt bygge, se [tools/README.md](tools/README.md)) |
+| **Totalt** | **~700 MB** | **~16 MB** |
 
 ## Bygga
 

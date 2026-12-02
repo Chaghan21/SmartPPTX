@@ -183,9 +183,14 @@ mod tests {
             if !only.is_empty() && only != name {
                 continue;
             }
-            // SMARTPPTX_E2E_AUDIO=<ljudfil> lägger på ljud (upprepas) på alla källor.
-            let audio = std::env::var_os("SMARTPPTX_E2E_AUDIO")
-                .map(|p| Audio { path: PathBuf::from(p), fit: AudioFit::Repeat, fade_out: true });
+            // SMARTPPTX_E2E_AUDIO=<ljudfil> lägger på ljud på alla källor,
+            // SMARTPPTX_E2E_AUDIO_FIT=repeat|once|fit väljer hur längden anpassas.
+            let fit = match std::env::var("SMARTPPTX_E2E_AUDIO_FIT").as_deref() {
+                Ok("once") => AudioFit::Once,
+                Ok("fit") => AudioFit::FitSlides,
+                _ => AudioFit::Repeat,
+            };
+            let audio = std::env::var_os("SMARTPPTX_E2E_AUDIO").map(|p| Audio { path: PathBuf::from(p), fit, fade_out: true });
             let job = Job {
                 audio,
                 source,
