@@ -32,8 +32,10 @@ cd "$SRC"
 curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz
 cd "zlib-$ZLIB_VERSION"
 make -f win32/Makefile.gcc PREFIX="$HOST-" -j"$JOBS" libz.a
-make -f win32/Makefile.gcc install SHARED_MODE=0 \
-    BINARY_PATH="$PREFIX/bin" INCLUDE_PATH="$PREFIX/include" LIBRARY_PATH="$PREFIX/lib"
+# Inte 'make install': den bygger även DLL-resurser (windres). Bara det statiska biblioteket behövs.
+mkdir -p "$PREFIX/include" "$PREFIX/lib"
+cp zlib.h zconf.h "$PREFIX/include/"
+cp libz.a "$PREFIX/lib/"
 
 echo "== x264 ($X264_BRANCH)"
 cd "$SRC"
