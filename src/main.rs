@@ -5,6 +5,7 @@ mod app;
 mod audio;
 mod convert;
 mod drives;
+mod eject;
 mod encode;
 mod pipeline;
 mod powerpoint;

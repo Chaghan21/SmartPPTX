@@ -35,6 +35,9 @@ Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-st�
   videon tyst som tidigare.
 - **Mål:** USB-minnen hittas automatiskt (namn, filsystem, ledigt utrymme).
   Man kan också välja valfri mapp.
+- **Mata ut USB-minnet** säkert när videon är klar, automatiskt (val under
+  "Spara till") eller med en knapp. Samma som "Mata ut" i Utforskaren: säger
+  Windows nej för att ett program har filer öppna på minnet, visas vilket.
 - **Skärmprofiler:**
 
   | Profil | Upplösning | H.264 |
@@ -123,12 +126,9 @@ utan Office.
 | `src/encode.rs` | ffmpeg-argument och filtergraf (enhetstestad) |
 | `src/process.rs` | Dolda underprocesser med avbryt och radvis utdata |
 | `src/drives.rs` | USB-enheter via Win32 |
+| `src/eject.rs` | Säker utmatning av USB-minnet (SetupAPI + `CM_Request_Device_EjectW`) |
 | `src/profiles.rs` | Skärmprofiler |
 | `src/transitions.rs` | Övergångar |
 | `src/tools.rs` | Hittar ffmpeg, PowerPoint och LibreOffice |
 | `src/powerpoint.rs` | Exporterar bilder ur PowerPoint via COM |
 | `src/screen.rs` | Placerar fönstret inom skärmens användbara yta vid start |
-
-## Nästa steg (idéer)
-
-- Mata ut USB-minnet säkert efter bygget.

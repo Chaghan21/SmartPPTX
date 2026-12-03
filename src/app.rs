@@ -41,6 +41,7 @@ struct Prefs {
     trans_secs: f64,
     audio_fit: AudioFit,
     audio_fade: bool,
+    eject_after: bool,
 }
 
 impl Default for Prefs {
@@ -52,6 +53,7 @@ impl Default for Prefs {
             trans_secs: 1.0,
             audio_fit: AudioFit::Repeat,
             audio_fade: true,
+            eject_after: false,
         }
     }
 }
@@ -70,8 +72,16 @@ struct Running {
     status: String,
 }
 
+/// Utmatning av USB-minnet efter bygget.
+enum Eject {
+    Idle,
+    Running(Receiver<Result<(), String>>),
+    Done,
+    Failed(String),
+}
+
 enum Outcome {
-    Done(PathBuf),
+    Done(PathBuf, Eject),
     Failed(String),
     Cancelled,
 }
@@ -218,7 +228,41 @@ impl SmartApp {
         self.running = Some(Running { rx, cancel, progress: 0.0, status: "Startar…".into() });
     }
 
+    /// USB-minnet som videon sparas på, om målet är roten på ett sådant.
+    fn target_drive(&self) -> Option<&Drive> {
+        let t = self.target.as_ref()?;
+        self.drives.iter().find(|d| &d.root == t)
+    }
+
+    /// Matar ut USB-minnet i bakgrunden (kan ta några sekunder).
+    fn start_eject(&mut self) {
+        let Some(root) = self.target_drive().map(|d| d.root.clone()) else { return };
+        let Some(Outcome::Done(_, eject)) = &mut self.outcome else { return };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::eject::eject(&root).map_err(|e| format!("{e:#}")));
+        });
+        *eject = Eject::Running(rx);
+    }
+
+    fn poll_eject(&mut self) {
+        let Some(Outcome::Done(_, eject)) = &mut self.outcome else { return };
+        let Eject::Running(rx) = eject else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        *eject = match res {
+            Ok(()) => Eject::Done,
+            Err(e) => Eject::Failed(e),
+        };
+        if matches!(eject, Eject::Done) {
+            self.drives = drives::removable();
+            if self.target_drive().is_none() {
+                self.target = None;
+            }
+        }
+    }
+
     fn poll(&mut self) {
+        self.poll_eject();
         if let Some(a) = &mut self.audio {
             if let Some(secs) = a.probe.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 a.secs = secs;
@@ -233,7 +277,7 @@ impl SmartApp {
                     r.progress = f;
                     r.status = s;
                 }
-                Msg::Done(p) => finished = Some(Outcome::Done(p)),
+                Msg::Done(p) => finished = Some(Outcome::Done(p, Eject::Idle)),
                 Msg::Failed(e) => finished = Some(Outcome::Failed(e)),
                 Msg::Cancelled => finished = Some(Outcome::Cancelled),
             }
@@ -242,6 +286,9 @@ impl SmartApp {
             self.running = None;
             self.outcome = Some(o);
             self.drives = drives::removable(); // uppdatera ledigt utrymme
+            if self.prefs.eject_after {
+                self.start_eject();
+            }
         }
     }
 
@@ -427,6 +474,9 @@ impl SmartApp {
             if self.drives.is_empty() && self.target.is_none() {
                 ui.label(RichText::new("Sätt i ett USB-minne och tryck Sök").small().color(MUTED));
             }
+            if self.target_drive().is_some() {
+                ui.checkbox(&mut self.prefs.eject_after, "Mata ut USB-minnet när videon är klar");
+            }
             ui.add_space(4.0);
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(".mp4").color(MUTED));
@@ -596,6 +646,7 @@ impl SmartApp {
         }
 
         let missing = self.missing();
+        let mut eject_now = false;
         ui.horizontal(|ui| {
             let btn = egui::Button::new(RichText::new("Skapa video").size(16.0).strong().color(Color32::WHITE))
                 .fill(if missing.is_none() { ACCENT } else { CARD_HI })
@@ -607,10 +658,30 @@ impl SmartApp {
             }
             ui.add_space(10.0);
             match (&self.outcome, missing) {
-                (Some(Outcome::Done(p)), _) => {
+                (Some(Outcome::Done(p, eject)), _) => {
                     ui.colored_label(OK, format!("Klart: {}", p.display()));
-                    if ui.button("Visa i Utforskaren").clicked() {
-                        reveal(p);
+                    match eject {
+                        Eject::Idle => {
+                            if ui.button("Visa i Utforskaren").clicked() {
+                                reveal(p);
+                            }
+                            if self.target_drive().is_some() && ui.button("Mata ut USB-minnet").clicked() {
+                                eject_now = true;
+                            }
+                        }
+                        Eject::Running(_) => {
+                            ui.spinner();
+                            ui.label(RichText::new("Matar ut USB-minnet…").color(MUTED));
+                        }
+                        Eject::Done => {
+                            ui.colored_label(OK, "USB-minnet kan tas ut.");
+                        }
+                        Eject::Failed(e) => {
+                            if ui.button("Försök igen").clicked() {
+                                eject_now = true;
+                            }
+                            ui.add(egui::Label::new(RichText::new(format!("Kunde inte mata ut: {e}")).color(WARN).small()).wrap());
+                        }
                     }
                 }
                 (Some(Outcome::Failed(e)), _) => {
@@ -628,6 +699,9 @@ impl SmartApp {
                 }
             }
         });
+        if eject_now {
+            self.start_eject();
+        }
     }
 
     fn drop_zone(&mut self, ui: &mut egui::Ui) {
