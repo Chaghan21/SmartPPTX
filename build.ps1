@@ -37,6 +37,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 
 # Arkitekturen syns i filnamnet: programmet kräver 64-bitars Windows.
 Copy-Item "target\release\smartpptx.exe" "$out\SmartPPTX-x64.exe"
+Copy-Item "LICENSE" "$out\LICENSE.txt"
 if (Test-Path "tools\ffmpeg.exe") {
     Copy-Item "tools\ffmpeg.exe" "$out\ffmpeg.exe"
     # GPL: licenser och bygginfo följer med ffmpeg.exe.

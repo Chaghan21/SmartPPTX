@@ -178,3 +178,10 @@ Workflowen `release` (`.github/workflows/release.yml`) kör testerna, bygger
 exe-filen på en Windows-maskin hos GitHub, packar den med ffmpeg från grenen
 `ffmpeg-bin` och licenserna till en zip och skapar releasen med texten ur
 `CHANGELOG.md`. Taggen måste stämma med versionen i `Cargo.toml`.
+
+## Licens
+
+SmartPPTX är fri programvara under [MIT-licensen](LICENSE). Den medföljande
+`ffmpeg.exe` (med x264) är ett separat program under GPL v2 eller senare. Dess
+licenser och källhänvisningar ligger i mappen `ffmpeg-licens` och beskrivs i
+[tools/README.md](tools/README.md).
