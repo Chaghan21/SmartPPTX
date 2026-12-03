@@ -4,7 +4,8 @@ version = "1.0.0"
 edition = "2024"
 # description, authors och version hamnar i exe-filens versionsinformation (build.rs).
 description = "SmartPPTX – presentationer till video för TV (x64)"
-authors = ["ChaghanGames"]
+authors = ["Charlie Haglund (Chaghan21)"]
+repository = "https://github.com/Chaghan21/SmartPPTX"
 
 [dependencies]
 anyhow = "1.0.105"

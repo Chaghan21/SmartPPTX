@@ -128,7 +128,8 @@ fn version_info() -> Vec<u8> {
     let part = |name: &str| env::var(name).ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0) as u32;
     let (major, minor, patch) = (part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"));
     let description = env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
-    let company = env::var("CARGO_PKG_AUTHORS").unwrap_or_default().replace(':', ", ");
+    // Hobby-/lärprojekt: ingen CompanyName, upphovspersonen står i copyright-raden.
+    let authors = env::var("CARGO_PKG_AUTHORS").unwrap_or_default().replace(':', ", ");
     let year = 2026;
 
     // VS_FIXEDFILEINFO
@@ -152,11 +153,10 @@ fn version_info() -> Vec<u8> {
 
     let file_version = format!("{major}.{minor}.{patch}.0");
     let strings: Vec<Vec<u8>> = [
-        ("CompanyName", company.as_str()),
         ("FileDescription", description.as_str()),
         ("FileVersion", file_version.as_str()),
         ("InternalName", "SmartPPTX"),
-        ("LegalCopyright", &format!("© {year} {company}")),
+        ("LegalCopyright", &format!("© {year} {authors}")),
         ("OriginalFilename", "SmartPPTX-x64.exe"),
         ("ProductName", "SmartPPTX"),
         ("ProductVersion", version.as_str()),
