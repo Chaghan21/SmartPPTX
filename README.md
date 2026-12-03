@@ -6,13 +6,35 @@ enkelt gränssnitt ([egui](https://github.com/emilk/egui)).
 
 Det här är en nystart efter v1 (Python/PyQt). Raspberry Pi-stödet är borttaget.
 
-## Ladda ner
+## Installation
 
-Hämta senaste `SmartPPTX-<version>-x64.zip` under
-[Releases](https://github.com/Chaghan21/SmartPPTX/releases), packa upp mappen
-och starta `SmartPPTX-x64.exe`. Ingen installation behövs; `ffmpeg.exe` ska
-ligga kvar bredvid exe-filen. Programmet är inte signerat, så Windows
-SmartScreen kan varna första gången: välj *Mer information* → *Kör ändå*.
+SmartPPTX installeras inte på vanligt sätt. Det är en mapp som du packar upp
+och kör direkt.
+
+1. **Ladda ner** senaste `SmartPPTX-<version>-x64.zip` under
+   [Releases](https://github.com/Chaghan21/SmartPPTX/releases).
+2. **Packa upp** zip-filen: högerklicka på den → *Extrahera alla…* →
+   *Extrahera*. Starta inte programmet inifrån zip-filen, för då hittar det
+   inte `ffmpeg.exe`.
+3. **Flytta mappen** `SmartPPTX` dit du vill ha den, t.ex.
+   `C:\Users\<namn>\Program\SmartPPTX`. Låt filerna i mappen ligga kvar
+   tillsammans: `ffmpeg.exe` måste finnas bredvid `SmartPPTX-x64.exe`.
+4. **Starta** `SmartPPTX-x64.exe`. Programmet är inte signerat, så Windows
+   SmartScreen kan varna första gången. Välj då *Mer information* → *Kör ändå*.
+   Det behövs bara en gång.
+5. **Genväg (valfritt):** högerklicka på `SmartPPTX-x64.exe` → *Visa fler
+   alternativ* → *Skicka till* → *Skrivbord (skapa genväg)*. För att få den i
+   Start-menyn: högerklicka → *Fäst på Start*.
+6. **PowerPoint-filer (valfritt):** för att göra video av `.pptx` behövs
+   Microsoft PowerPoint eller [LibreOffice](https://www.libreoffice.org)
+   installerat. PDF och bilder fungerar utan.
+
+**Uppdatera:** ladda ner den nya zip-filen och ersätt den gamla mappen.
+Inställningarna finns kvar.
+
+**Avinstallera:** ta bort mappen `SmartPPTX` (och eventuell genväg).
+Inställningarna ligger i `%APPDATA%\SmartPPTX`, som också kan tas bort.
+
 Vad som är nytt står i [CHANGELOG.md](CHANGELOG.md).
 
 ## Systemkrav
