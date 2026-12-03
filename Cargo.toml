@@ -1,6 +1,6 @@
 [package]
 name = "smartpptx"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 # description, authors och version hamnar i exe-filens versionsinformation (build.rs).
 description = "SmartPPTX – presentationer till video för TV (x64)"

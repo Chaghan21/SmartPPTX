@@ -1,0 +1,75 @@
+# Bygger SmartPPTX och skapar en release på GitHub när en versionstagg pushas:
+#   git tag v1.0.0 && git push origin v1.0.0
+# Taggen måste stämma med versionen i Cargo.toml. Release-texten hämtas ur
+# CHANGELOG.md (avsnittet "## <version>"). ffmpeg tas från grenen ffmpeg-bin.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Kontrollera version
+        id: version
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($tag -ne $cargo) { throw "Taggen ($tag) stämmer inte med Cargo.toml ($cargo)" }
+          "version=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Installera MinGW (dlltool, as, gcc)
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: Installera Rust (GNU-toolchain)
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" >> $env:GITHUB_PATH
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: Hämta ffmpeg
+        run: .\tools\fetch-ffmpeg.ps1
+
+      - name: Testa och bygg
+        run: .\build.ps1 -Test
+
+      - name: Packa zip
+        id: zip
+        run: |
+          $name = "SmartPPTX-${{ steps.version.outputs.version }}-x64.zip"
+          Compress-Archive -Path dist\SmartPPTX -DestinationPath $name
+          $hash = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
+          "zip=$name" >> $env:GITHUB_OUTPUT
+          "sha=$hash" >> $env:GITHUB_OUTPUT
+
+      - name: Release-text ur CHANGELOG.md
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $text = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $m = [regex]::Match($text, "(?ms)^## $([regex]::Escape($v))\b[^\n]*\n(.*?)(?=^## |\z)")
+          if (-not $m.Success) { throw "CHANGELOG.md saknar avsnittet ## $v" }
+          $body = $m.Groups[1].Value.Trim() + "`n`n---`nSHA-256 för ``${{ steps.zip.outputs.zip }}``: ``${{ steps.zip.outputs.sha }}``"
+          Set-Content release-body.md $body -Encoding utf8
+
+      - name: Skapa release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: SmartPPTX ${{ steps.version.outputs.version }}
+          body_path: release-body.md
+          files: ${{ steps.zip.outputs.zip }}

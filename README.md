@@ -4,8 +4,16 @@ Gör om en PowerPoint-presentation, en PDF eller en mapp med bilder till en
 MP4-video som går att spela från USB på en TV. Byggd i Rust med ett mörkt,
 enkelt gränssnitt ([egui](https://github.com/emilk/egui)).
 
-Det här är en prototyp och en nystart efter v1 (Python/PyQt). Raspberry Pi-stödet
-är borttaget.
+Det här är en nystart efter v1 (Python/PyQt). Raspberry Pi-stödet är borttaget.
+
+## Ladda ner
+
+Hämta senaste `SmartPPTX-<version>-x64.zip` under
+[Releases](https://github.com/Chaghan21/SmartPPTX/releases), packa upp mappen
+och starta `SmartPPTX-x64.exe`. Ingen installation behövs; `ffmpeg.exe` ska
+ligga kvar bredvid exe-filen. Programmet är inte signerat, så Windows
+SmartScreen kan varna första gången: välj *Mer information* → *Kör ändå*.
+Vad som är nytt står i [CHANGELOG.md](CHANGELOG.md).
 
 ## Systemkrav
 
@@ -132,3 +140,19 @@ utan Office.
 | `src/tools.rs` | Hittar ffmpeg, PowerPoint och LibreOffice |
 | `src/powerpoint.rs` | Exporterar bilder ur PowerPoint via COM |
 | `src/screen.rs` | Placerar fönstret inom skärmens användbara yta vid start |
+
+## Skapa en release
+
+1. Höj `version` i `Cargo.toml` (den hamnar i exe-filens versionsinformation).
+2. Lägg till ett avsnitt `## <version>` överst i `CHANGELOG.md`.
+3. Committa, tagga och pusha:
+
+   ```powershell
+   git tag v1.0.0
+   git push origin master v1.0.0
+   ```
+
+Workflowen `release` (`.github/workflows/release.yml`) kör testerna, bygger
+exe-filen på en Windows-maskin hos GitHub, packar den med ffmpeg från grenen
+`ffmpeg-bin` och licenserna till en zip och skapar releasen med texten ur
+`CHANGELOG.md`. Taggen måste stämma med versionen i `Cargo.toml`.
